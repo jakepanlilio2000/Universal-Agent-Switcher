@@ -41,7 +41,7 @@ Pick the asset that matches your system from the [latest stable release](https:/
 | Alpine Linux 3.23, x64 or ARM64 | `-linux-musl-x64.tar.gz` or `-linux-musl-arm64.tar.gz` | Install the Qt runtime below, extract the archive, then run `./bin/UniversalAgentSwitcher`. |
 | macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. The bundle does not have Apple Developer ID signing or notarization. |
 
-On a fresh Windows installation, both options start unchecked. The startup option applies to the current Windows user.
+On a fresh Windows installation, both options start unchecked. During an upgrade, the startup checkbox reflects the current Windows user's existing setting and can turn it off.
 
 ### Linux compatibility
 

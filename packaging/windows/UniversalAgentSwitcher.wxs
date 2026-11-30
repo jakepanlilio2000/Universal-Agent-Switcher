@@ -1,5 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?define StartupKey="Software\Microsoft\Windows\CurrentVersion\Run"?>
+  <?define StartupValue="GeminiQuotaTray"?>
   <Package Name="Universal Agent Switcher"
            Manufacturer="Universal Agent Switcher contributors"
            Version="$(var.MsiVersion)"
@@ -9,6 +11,13 @@
     <MediaTemplate EmbedCab="yes" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <ui:WixUI Id="WixUI_FeatureTree" />
+    <Property Id="UAS_EXISTING_STARTUP">
+      <RegistrySearch Id="ExistingStartup" Root="HKCU" Key="$(var.StartupKey)"
+                      Name="$(var.StartupValue)" Type="raw" />
+    </Property>
+    <Property Id="UAS_DISABLE_STARTUP" Secure="yes" />
+    <SetProperty Id="UAS_STARTUP" Value="1" After="AppSearch" Sequence="ui"
+                 Condition="WIX_UPGRADE_DETECTED AND UAS_EXISTING_STARTUP" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Universal Agent Switcher" />
@@ -34,10 +43,15 @@
       </Feature>
       <Feature Id="StartWithWindows" Title="Start at Windows sign-in" Level="2" AllowAdvertise="no">
         <Component Directory="TARGETDIR">
-          <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="GeminiQuotaTray"
+          <RegistryValue Root="HKCU" Key="$(var.StartupKey)" Name="$(var.StartupValue)"
                          Type="string" Value="&quot;[#DesktopApp]&quot; --minimized" KeyPath="yes" />
         </Component>
       </Feature>
+      <Component Directory="TARGETDIR" Condition="UAS_DISABLE_STARTUP = &quot;1&quot;" Transitive="yes">
+        <RegistryValue Root="HKCU" Key="Software\Universal Agent Switcher" Name="StartupOptOut"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveRegistryValue Root="HKCU" Key="$(var.StartupKey)" Name="$(var.StartupValue)" />
+      </Component>
     </Feature>
 
     <UI>
@@ -62,7 +76,10 @@
           <Publish Event="Remove" Value="DesktopShortcut" Order="2" Condition="NOT UAS_DESKTOP" />
           <Publish Event="AddLocal" Value="StartWithWindows" Order="3" Condition="UAS_STARTUP = &quot;1&quot;" />
           <Publish Event="Remove" Value="StartWithWindows" Order="4" Condition="NOT UAS_STARTUP" />
-          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="5" />
+          <Publish Property="UAS_DISABLE_STARTUP" Value="1" Order="5"
+                   Condition="WIX_UPGRADE_DETECTED AND UAS_EXISTING_STARTUP AND NOT UAS_STARTUP" />
+          <Publish Property="UAS_DISABLE_STARTUP" Value="0" Order="6" Condition="UAS_STARTUP" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="7" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
           <Publish Event="SpawnDialog" Value="CancelDlg" />
