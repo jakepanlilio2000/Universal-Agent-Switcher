@@ -39,7 +39,9 @@ Pick the asset that matches your system from the [latest stable release](https:/
 | Windows x64, portable | `-windows-x64.zip` | Extract the ZIP and run `UniversalAgentSwitcher.exe` from the extracted folder. |
 | Linux x64 or ARM64, glibc | `-linux-x64.tar.gz` or `-linux-arm64.tar.gz` | Extract the archive and run `./bin/UniversalAgentSwitcher`. Qt and SQLite are bundled. |
 | Alpine Linux 3.23, x64 or ARM64 | `-linux-musl-x64.tar.gz` or `-linux-musl-arm64.tar.gz` | Install the Qt runtime below, extract the archive, then run `./bin/UniversalAgentSwitcher`. |
-| macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. Bundles are unsigned and unnotarized. |
+| macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. The bundle does not have Apple Developer ID signing or notarization. |
+
+On a fresh Windows installation, both options start unchecked. The startup option applies to the current Windows user.
 
 ### Linux compatibility
 
