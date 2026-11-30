@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Reuse packages from a previous beta run whose package jobs passed
+        type: string
+        required: false
 
 concurrency:
   group: beta-release
@@ -42,7 +47,7 @@ jobs:
               if ((git rev-list -n 1 $tag) -ne $commit) {
                 throw "$tag already points to a different commit."
               }
-              $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
+              $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft --jq 'select(.isDraft | not) | .tagName' 2>$null
               if ($LASTEXITCODE -eq 0 -and $published -eq $tag) { continue }
             }
             $pending.Add(@{ commit = $commit; version = $version; tag = $tag })
@@ -51,7 +56,7 @@ jobs:
 
   package:
     needs: plan
-    if: needs.plan.outputs.versions != '[]'
+    if: needs.plan.outputs.versions != '[]' && !inputs.artifact_run_id
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -176,7 +181,7 @@ jobs:
 
   package-linux:
     needs: plan
-    if: needs.plan.outputs.versions != '[]'
+    if: needs.plan.outputs.versions != '[]' && !inputs.artifact_run_id
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -239,14 +244,42 @@ jobs:
 
   publish:
     needs: [plan, package, package-linux]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.versions != '[]' && (inputs.artifact_run_id || (needs.package.result == 'success' && needs.package-linux.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the source run for reused packages
+        if: inputs.artifact_run_id
+        shell: pwsh
+        env:
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+          BETAS: ${{ needs.plan.outputs.versions }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:ARTIFACT_RUN_ID -notmatch '^[0-9]+$') { throw 'Enter a numeric workflow run ID.' }
+          $source = gh run view $env:ARTIFACT_RUN_ID --repo $env:GITHUB_REPOSITORY --json workflowName,headBranch,headSha,status,event,jobs | ConvertFrom-Json
+          $packaging = $source.jobs | Where-Object { $_.name.StartsWith('package (') -or $_.name.StartsWith('package-linux (') }
+          if ($source.workflowName -ne 'Beta releases' -or $source.headBranch -ne 'main' -or
+              $source.status -ne 'completed' -or $source.event -notin 'push','workflow_dispatch' -or
+              !$packaging -or ($packaging.conclusion -ne 'success')) {
+            throw 'The source run must have completed every package job successfully on main.'
+          }
+          git merge-base --is-ancestor $source.headSha HEAD
+          foreach ($beta in ($env:BETAS | ConvertFrom-Json)) {
+            git merge-base --is-ancestor $beta.commit $source.headSha
+          }
       - uses: actions/download-artifact@v4
         with:
           path: archives
           merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run_id || github.run_id }}
       - name: Publish prereleases
         shell: pwsh
         env:
@@ -262,5 +295,17 @@ jobs:
             foreach ($file in $packages) {
               if (!(Test-Path -LiteralPath $file)) { throw "Missing release asset $file" }
             }
-            gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --target $beta.commit --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
+            if (!(git tag --list $beta.tag)) {
+              git push origin "$($beta.commit):refs/tags/$($beta.tag)"
+            }
+            $draft = & {
+              $PSNativeCommandUseErrorActionPreference = $false
+              gh release view $beta.tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
+            }
+            if ($draft -eq 'true') {
+              gh release upload $beta.tag @packages --repo $env:GITHUB_REPOSITORY --clobber
+              gh release edit $beta.tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease --latest=false
+            } else {
+              gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --verify-tag --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
+            }
           }
