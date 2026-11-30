@@ -41,7 +41,7 @@ Pick the asset that matches your system from the [latest stable release](https:/
 | Alpine Linux 3.23, x64 or ARM64 | `-linux-musl-x64.tar.gz` or `-linux-musl-arm64.tar.gz` | Install the Qt runtime below, extract the archive, then run `./bin/UniversalAgentSwitcher`. |
 | macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. The bundle does not have Apple Developer ID signing or notarization. |
 
-On a fresh Windows installation, both options start unchecked. During an upgrade, the startup checkbox reflects the current Windows user's existing setting and can turn it off.
+On a fresh Windows installation, both options start unchecked. Starting with 0.2.0-beta1, the upgrade wizard shows the current Windows user's startup setting and lets them turn it off. In 0.1.0, you can turn it off after upgrading by clearing **Start automatically with Windows** in Settings.
 
 ### Linux compatibility
 
