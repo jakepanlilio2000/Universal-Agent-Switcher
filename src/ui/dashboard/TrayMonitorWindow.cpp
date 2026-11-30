@@ -461,52 +461,41 @@ void TrayMonitorWindow::setupTray()
         "  background-color: #1E202E;"
         "  color: #E2E8F0;"
         "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "  padding: 4px;"
+        "  border-radius: 8px;"
+        "  padding: 6px;"
         "}"
         "QMenu::item {"
-        "  padding: 6px 20px;"
+        "  padding: 8px 30px;"
         "  border-radius: 4px;"
         "}"
-        "QMenu::item:selected { background-color: #2D3043; }"
-        "QMenu::separator { height: 1px; background-color: #334155; margin: 4px 8px; }"
+        "QMenu::item:selected { background-color: #334155; color: #F8FAFC; }"
+        "QMenu::item:disabled { color: #94A3B8; }"
+        "QMenu::separator { height: 1px; background-color: #334155; margin: 5px 8px; }"
     ));
 
-    auto *showAction = m_trayMenu->addAction(QStringLiteral("Open dashboard"));
-    connect(showAction, &QAction::triggered, this, &TrayMonitorWindow::showWidget);
+    auto *showAction = m_trayMenu->addAction(QStringLiteral("Open dashboard"), this, &TrayMonitorWindow::showWidget);
+    m_trayMenu->setDefaultAction(showAction);
+    m_trayMenu->addAction(QStringLiteral("Settings…"), this, &TrayMonitorWindow::openSettings);
+    m_trayMenu->addSeparator();
 
-    auto *claudeAction = m_trayMenu->addAction(QStringLiteral("Claude Code accounts"));
-    connect(claudeAction, &QAction::triggered, this, [this]() {
+    auto *codexMenu = m_trayMenu->addMenu(QStringLiteral("Switch Codex account"));
+    auto *geminiMenu = m_trayMenu->addMenu(QStringLiteral("Switch Gemini account"));
+    connect(m_trayMenu, &QMenu::aboutToShow, this, [this, codexMenu, geminiMenu]() {
+        const auto snapshots = m_store->load_snapshots();
+        const auto liveSessions = m_poller->liveSessions();
+        rebuildAccountMenu(codexMenu, true, snapshots, liveSessions);
+        rebuildAccountMenu(geminiMenu, false, snapshots, liveSessions);
+    });
+
+    m_trayMenu->addAction(QStringLiteral("Manage Claude Code accounts…"), this, [this]() {
         setCollapsed(false);
         setProviderFilter(QStringLiteral("claude"));
         showWidget();
     });
+    m_trayMenu->addSeparator();
 
-    m_switchProfileMenu = m_trayMenu->addMenu(QStringLiteral("Switch Profile"));
-    m_switchProfileMenu->setStyleSheet(QStringLiteral(
-        "QMenu {"
-        "  background-color: #1E202E;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "  padding: 4px;"
-        "}"
-        "QMenu::item {"
-        "  padding: 6px 20px;"
-        "  border-radius: 4px;"
-        "}"
-        "QMenu::item:selected { background-color: #2D3043; }"
-        "QMenu::separator { height: 1px; background-color: #334155; margin: 4px 8px; }"
-    ));
-
-    auto *launchAction = m_trayMenu->addAction(QStringLiteral("Launch Best CLI"));
-    connect(launchAction, &QAction::triggered, this, &TrayMonitorWindow::launchBestCli);
-
-    auto *configAction = m_trayMenu->addAction(QStringLiteral("Settings…"));
-    connect(configAction, &QAction::triggered, this, &TrayMonitorWindow::openSettings);
-
-    auto *refreshAction = m_trayMenu->addAction(QStringLiteral("Refresh Now"));
-    connect(refreshAction, &QAction::triggered, this, [this]() {
+    m_trayMenu->addAction(QStringLiteral("Open Gemini CLI terminal"), this, &TrayMonitorWindow::launchBestCli);
+    m_trayMenu->addAction(QStringLiteral("Refresh quotas"), this, [this]() {
         m_lastWarnedSshHost.clear();
         if (m_poller) {
             m_poller->poll_now();
@@ -516,8 +505,7 @@ void TrayMonitorWindow::setupTray()
 
     m_trayMenu->addSeparator();
 
-    auto *quitAction = m_trayMenu->addAction(QStringLiteral("Quit"));
-    connect(quitAction, &QAction::triggered, qApp, &QCoreApplication::quit);
+    m_trayMenu->addAction(QStringLiteral("Quit %1").arg(appTitle), qApp, &QCoreApplication::quit);
 
     m_trayIcon->setContextMenu(m_trayMenu);
     connect(m_trayIcon, &QSystemTrayIcon::activated, this, &TrayMonitorWindow::onTrayIconActivated);
@@ -740,8 +728,6 @@ void TrayMonitorWindow::reloadQuotas()
             }
         }
     }
-
-    rebuildSwitchProfileMenu(snapshots, liveSessions);
 
     int readyCount = 0;
     double totalFraction = 0.0;
@@ -1758,86 +1744,71 @@ void TrayMonitorWindow::startSignInNewAccount()
     });
 }
 
-void TrayMonitorWindow::rebuildSwitchProfileMenu(const std::vector<ProfileSnapshot> &snapshots,
-                                                 const QHash<QString, LiveAccountSession> &liveSessions)
+void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, bool codex,
+                                           const std::vector<ProfileSnapshot> &snapshots,
+                                           const QHash<QString, LiveAccountSession> &liveSessions)
 {
-    if (!m_switchProfileMenu) {
+    menu->clear();
+
+    const auto accountCount = std::count_if(snapshots.cbegin(), snapshots.cend(), [codex](const ProfileSnapshot &snap) {
+        return snap.isCodex() == codex;
+    });
+    if (accountCount == 0) {
+        menu->addAction(QStringLiteral("No accounts added"))->setEnabled(false);
         return;
     }
-
-    if (m_switchProfileMenu->isVisible()) {
-        return;
+    if (accountCount >= 2) {
+        menu->addAction(QStringLiteral("Use best available account"), this, [this, codex]() {
+            switchToBestProfileForProvider(codex);
+        });
+        menu->addSeparator();
     }
-    m_switchProfileMenu->clear();
 
-    if (snapshots.empty()) {
-        auto *emptyAct = m_switchProfileMenu->addAction(QStringLiteral("No accounts configured"));
-        emptyAct->setEnabled(false);
-    } else {
-        if (snapshots.size() >= 2) {
-            auto *bestAct = m_switchProfileMenu->addAction(QStringLiteral("Switch to Best Account"));
-            connect(bestAct, &QAction::triggered, this, &TrayMonitorWindow::switchToBestProfile);
-            m_switchProfileMenu->addSeparator();
+    for (const auto &snap : snapshots) {
+        if (snap.isCodex() != codex) {
+            continue;
         }
 
-        for (const auto &snap : snapshots) {
-            QString itemText = snap.label.trimmed().isEmpty() ? snap.visibleEmail() : snap.label.trimmed();
-            if (snap.isCodex()) {
-                itemText += QStringLiteral(" [Codex]");
+        QString itemText = snap.label.trimmed().isEmpty() ? snap.visibleEmail() : snap.label.trimmed();
+        itemText.replace(u'&', QStringLiteral("&&"));
+        const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
+        if (liveIt != liveSessions.constEnd()) {
+            QStringList surfaces = liveIt->surfaces;
+            if (surfaces.isEmpty() && !liveIt->surface.isEmpty()) {
+                surfaces.append(liveIt->surface);
             }
-            const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
-            const bool isLive = (liveIt != liveSessions.constEnd()) || (snap.syncState == QStringLiteral("active"));
-            if (isLive && liveIt != liveSessions.constEnd()) {
-                QStringList shortSurfNames;
-                for (const QString &surfStr : liveIt->surfaces) {
-                    if (snap.isCodex() || surfStr.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
-                        shortSurfNames.append(IdeLauncher::codexSurfaceShortName(
-                            IdeLauncher::codexSurfaceFromSetting(surfStr, CodexSurface::DesktopApp)
-                        ));
-                    } else {
-                        const AntigravitySurface liveSurf = IdeLauncher::surfaceFromSetting(surfStr, m_preferredSurface);
-                        shortSurfNames.append(IdeLauncher::surfaceShortName(liveSurf));
-                    }
-                }
-                if (shortSurfNames.isEmpty() && !liveIt->surface.isEmpty()) {
-                    if (snap.isCodex() || liveIt->surface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
-                        shortSurfNames.append(IdeLauncher::codexSurfaceShortName(
-                            IdeLauncher::codexSurfaceFromSetting(liveIt->surface, CodexSurface::DesktopApp)
-                        ));
-                    } else {
-                        const AntigravitySurface liveSurf = IdeLauncher::surfaceFromSetting(liveIt->surface, m_preferredSurface);
-                        shortSurfNames.append(IdeLauncher::surfaceShortName(liveSurf));
-                    }
-                }
-                if (!shortSurfNames.isEmpty()) {
-                    itemText += QStringLiteral(" [%1]").arg(shortSurfNames.join(QStringLiteral(", ")));
+            for (QString &surface : surfaces) {
+                if (codex || surface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
+                    surface = IdeLauncher::codexSurfaceShortName(
+                        IdeLauncher::codexSurfaceFromSetting(surface, CodexSurface::DesktopApp));
+                } else {
+                    surface = IdeLauncher::surfaceShortName(IdeLauncher::surfaceFromSetting(surface, m_preferredSurface));
                 }
             }
-
-            if (snap.geminiFiveHour.hasData || snap.geminiWeekly.hasData) {
-                const QString fiveTxt = snap.geminiFiveHour.hasData
-                    ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(std::lround(snap.geminiFiveHour.remainingFraction * 100.0)), 0, 100))
-                    : QStringLiteral("--");
-                const QString weekTxt = snap.geminiWeekly.hasData
-                    ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(std::lround(snap.geminiWeekly.remainingFraction * 100.0)), 0, 100))
-                    : QStringLiteral("--");
-                itemText += QStringLiteral(" (5h %1 \u00B7 Wk %2)").arg(fiveTxt, weekTxt);
-            } else if (snap.agHasData) {
-                const int pct = std::clamp(static_cast<int>(std::lround(snap.lowestRemainingFraction * 100.0)), 0, 100);
-                itemText += QStringLiteral(" (%1%)").arg(pct);
-            } else {
-                itemText += QStringLiteral(" (No data)");
+            if (!surfaces.isEmpty()) {
+                itemText += QStringLiteral(" [%1]").arg(surfaces.join(QStringLiteral(", ")));
             }
-
-            auto *act = m_switchProfileMenu->addAction(itemText);
-            act->setCheckable(true);
-            act->setChecked(isLive);
-
-            const QString email = snap.accountEmail;
-            connect(act, &QAction::triggered, this, [this, email]() {
-                switchToProfile(email, QString());
-            });
         }
+
+        if (snap.geminiFiveHour.hasData || snap.geminiWeekly.hasData) {
+            const auto quotaText = [](const QuotaWindowSnapshot &window) {
+                const int percent = std::clamp(static_cast<int>(std::lround(window.remainingFraction * 100.0)), 0, 100);
+                return window.hasData ? QStringLiteral("%1%").arg(percent) : QStringLiteral("\u2013");
+            };
+            itemText += QStringLiteral("  \u00B7  5h %1  \u00B7  Weekly %2")
+                            .arg(quotaText(snap.geminiFiveHour), quotaText(snap.geminiWeekly));
+        } else if (snap.agHasData) {
+            const int percent = std::clamp(static_cast<int>(std::lround(snap.lowestRemainingFraction * 100.0)), 0, 100);
+            itemText += QStringLiteral("  \u00B7  %1% left").arg(percent);
+        } else {
+            itemText += QStringLiteral("  \u00B7  Quota unavailable");
+        }
+
+        auto *action = menu->addAction(itemText, this, [this, email = snap.accountEmail]() {
+            switchToProfile(email);
+        });
+        action->setCheckable(true);
+        action->setChecked(liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active"));
     }
 }
 
@@ -2076,20 +2047,22 @@ void TrayMonitorWindow::switchToProfile(const QString &accountEmail, const QStri
 
 void TrayMonitorWindow::switchToBestProfile()
 {
+    switchToBestProfileForProvider(m_providerFilter == QStringLiteral("codex"));
+}
+
+void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
+{
     if (!m_store) {
         return;
     }
 
     const auto snapshots = m_store->load_snapshots();
     const auto liveSessions = m_poller ? m_poller->liveSessions() : QHash<QString, LiveAccountSession>{};
-    const QString targetProvider = (m_providerFilter == QStringLiteral("codex"))
-        ? QStringLiteral("codex")
-        : QStringLiteral("gemini");
+    const QString targetProvider = codex ? QStringLiteral("codex") : QStringLiteral("gemini");
 
     QString currentLiveEmail;
     for (const auto &snap : snapshots) {
-        const QString snapProvider = snap.isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
-        if (snapProvider == targetProvider &&
+        if (snap.isCodex() == codex &&
             (liveSessions.contains(snap.accountEmail.toLower()) || snap.syncState == QStringLiteral("active"))) {
             currentLiveEmail = snap.accountEmail;
             break;

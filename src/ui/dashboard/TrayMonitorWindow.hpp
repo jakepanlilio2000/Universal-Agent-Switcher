@@ -124,8 +124,9 @@ private:
     void showActivityBanner(const QString &text, const QString &kind, int timeoutMs);
     void updateTrayIcon(int readyCount, int totalCount, double avgFraction);
     void updateHeaderSummary();
-    void rebuildSwitchProfileMenu(const std::vector<ProfileSnapshot> &snapshots,
-                                  const QHash<QString, LiveAccountSession> &liveSessions);
+    void rebuildAccountMenu(QMenu *menu, bool codex, const std::vector<ProfileSnapshot> &snapshots,
+                            const QHash<QString, LiveAccountSession> &liveSessions);
+    void switchToBestProfileForProvider(bool codex);
     void positionAtBottomRight();
     QPoint clampToAvailableScreen(const QPoint &desiredPos, const QSize &windowSize) const;
 
@@ -137,7 +138,6 @@ private:
 
     QSystemTrayIcon *m_trayIcon{nullptr};
     QMenu *m_trayMenu{nullptr};
-    QMenu *m_switchProfileMenu{nullptr};
     QWidget *m_headerBar{nullptr};
     QLabel *m_titleLabel{nullptr};
     QPushButton *m_collapseBtn{nullptr};
