@@ -211,11 +211,11 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/checkout:ro" -v "$RUNNER_TEMP/archives:/archives:ro" \
             debian:12-slim sh -euc '
               apt-get update -qq
-              apt-get install -y -qq --no-install-recommends libgl1 libegl1 libgles2 libgbm1 libfontconfig1 \
+              apt-get install -y -qq --no-install-recommends libgl1 libopengl0 libegl1 libgles2 libgbm1 libfontconfig1 \
                 libglib2.0-0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-image0 libxcb-icccm4 libxcb-keysyms1 \
-                libxcb-xinput0 libxcb-xinerama0 libinput10 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+                libxcb-xinput0 libxcb-xinerama0 libxcb-shape0 libinput10 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
                 libdbus-1-3 fonts-dejavu-core libdouble-conversion3 libb2-1 libmd4c0 libharfbuzz0b \
-                libsqlite3-0 libjpeg62-turbo libpcre2-16-0 libgssapi-krb5-2 ca-certificates xvfb xauth weston
+                libsqlite3-0 libjpeg62-turbo libpcre2-16-0 libgssapi-krb5-2 libproxy1v5 ca-certificates xvfb xauth weston
               export XDG_RUNTIME_DIR=$(mktemp -d)
               weston --backend=headless-backend.so --socket=wayland-ci --idle-time=0 >/tmp/weston.log 2>&1 &
               compositor=$!

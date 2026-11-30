@@ -43,7 +43,7 @@ Pick the asset that matches your system from the [beta releases](https://github.
 
 ### Linux compatibility
 
-The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. On a minimal installation, you may also need the system packages for XCB cursor support, Kerberos GSSAPI, 16-bit PCRE2, and SQLite.
+The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. Minimal installations may need OpenGL, XCB, libproxy, Kerberos GSSAPI, 16-bit PCRE2, and SQLite packages in addition to the desktop session.
 
 Use the musl archive on Alpine and install these packages as root.
 
