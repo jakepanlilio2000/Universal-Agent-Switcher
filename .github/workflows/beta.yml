@@ -207,7 +207,9 @@ jobs:
             debian:12-slim sh -euc '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends libgl1 libegl1 libgles2 libgbm1 libfontconfig1 \
-                libglib2.0-0 libxkbcommon-x11-0 libxcb-cursor0 libinput10 libwayland-client0 libdbus-1-3 fonts-dejavu-core
+                libglib2.0-0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-image0 libxcb-icccm4 libxcb-keysyms1 \
+                libxcb-xinput0 libinput10 libwayland-client0 libwayland-egl1 libdbus-1-3 fonts-dejavu-core \
+                libdouble-conversion3 libb2-1 libmd4c0 libharfbuzz0b libsqlite3-0 libjpeg62-turbo ca-certificates
               for package in /archives/*.tar.gz; do
                 bundle=$(mktemp -d)
                 tar -xzf "$package" -C "$bundle"
