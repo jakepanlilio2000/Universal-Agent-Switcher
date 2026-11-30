@@ -1,68 +1,85 @@
-<img src="assets/app_icon.png" alt="Universal Agent Switcher icon" width="80">
+<div align="center">
+  <img src="assets/app_icon.png" alt="Universal Agent Switcher icon" width="96">
+  <h1>Universal Agent Switcher</h1>
+  <p>Switch accounts and check quota for Codex, Gemini, and Claude Code from your system tray.</p>
+  <p>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases">Download a beta</a>
+    · <a href="#getting-started">Get started</a>
+    · <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/issues/new">Report an issue</a>
+  </p>
+  <p>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml"><img src="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml/badge.svg" alt="Beta release workflow"></a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases"><img src="https://img.shields.io/github/v/release/jakepanlilio2000/Universal-Agent-Switcher?include_prereleases&amp;label=beta" alt="Latest beta"></a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases"><img src="https://img.shields.io/github/downloads/jakepanlilio2000/Universal-Agent-Switcher/total?label=downloads" alt="Release downloads"></a>
+    <a href="#download"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-176BAD" alt="Windows, Linux, and macOS"></a>
+    <a href="#build-from-source"><img src="https://img.shields.io/badge/Qt-6-41CD52?logo=qt&amp;logoColor=white" alt="Qt 6"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/stargazers"><img src="https://img.shields.io/github/stars/jakepanlilio2000/Universal-Agent-Switcher?style=flat" alt="GitHub stars"></a>
+  </p>
+</div>
 
-# Universal Agent Switcher
+## Screenshots
 
-[![Beta builds](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml/badge.svg)](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml)
-[![Beta releases](https://img.shields.io/github/v/release/jakepanlilio2000/Universal-Agent-Switcher?include_prereleases&label=beta)](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="Dashboard with Gemini and Codex accounts and their remaining quotas" width="380" align="top">
+  <img src="docs/screenshots/tray.png" alt="Tray menu with shortcuts for switching accounts and refreshing quotas" width="224" align="top">
+</p>
 
-Switch between Codex accounts, track Gemini quotas, and open Claude Code with a saved profile. The dashboard keeps accounts and quota status available from the desktop tray.
+<p align="center">
+  <img src="docs/screenshots/settings.png" alt="General settings showing quota refresh and automatic Codex switching controls" width="730">
+</p>
 
-## Download and install
+## Download
 
-Choose a beta on the [releases page](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases). Each release lists the packages available for that version.
+Pick the asset that matches your system from the [beta releases](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases). Filenames start with the application name and beta version.
 
-| Platform | Package | Launch |
+| Platform | Asset suffix | How to open it |
 | --- | --- | --- |
-| Windows x64 | `windows-x64.zip` | Extract the ZIP and open `UniversalAgentSwitcher.exe`. Keep the bundled DLLs and folders beside it. |
-| Linux x64 | `linux-x64.tar.gz` | Extract the archive and run `./bin/UniversalAgentSwitcher`. The package targets Ubuntu 24.04 and needs the host's desktop libraries. |
-| macOS, Apple silicon and Intel | `macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. Beta bundles lack Developer ID signing and notarization. |
+| Windows x64 | `-windows-x64.msi` | Run the installer, then open Universal Agent Switcher from Start. |
+| Windows x64, portable | `-windows-x64.zip` | Extract the ZIP and run `UniversalAgentSwitcher.exe` from the extracted folder. |
+| Linux x64 or ARM64, glibc | `-linux-x64.tar.gz` or `-linux-arm64.tar.gz` | Extract the archive and run `./bin/UniversalAgentSwitcher`. Qt and SQLite are bundled. |
+| Alpine Linux 3.23, x64 or ARM64 | `-linux-musl-x64.tar.gz` or `-linux-musl-arm64.tar.gz` | Install the Qt runtime below, extract the archive, then run `./bin/UniversalAgentSwitcher`. |
+| macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. Beta bundles are not Developer ID signed or notarized. |
 
-Install the provider CLI you use before signing in. Tray support depends on your desktop environment. Windows startup integration is available on Windows. Local Antigravity process discovery uses Windows APIs or Linux's `/proc`.
+### Linux compatibility
 
-## Add and switch accounts
+The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. Use the musl archive on Alpine and install these packages as root.
 
-| Provider | What you can do |
+~~~sh
+apk add qt6-qtbase-x11 qt6-qtbase-sqlite
+~~~
+
+Choose the x64 asset for `x86_64` and the ARM64 asset for `aarch64`. The dashboard supports X11 and Wayland. Tray visibility depends on the desktop shell's system tray or StatusNotifierItem support. For another CPU, older runtime, or custom Linux system, [build against your distribution's Qt](#build-from-source).
+
+## Getting started
+
+1. Install the provider CLI or desktop app you use.
+2. Open Universal Agent Switcher and choose **Add account**. Each provider view offers its own sign-in options.
+3. Use the dashboard or right-click the tray icon to switch accounts and refresh quotas.
+
+| Provider | Accounts and quotas |
 | --- | --- |
-| Codex | Sign in with ChatGPT, save your current sign-in, or import a file-based `auth.json`. Switching sets the default for new sessions. One login is saved per workspace. |
-| Gemini | Sign in through Antigravity and track quota, or use the bundled `gemini-pool` command to route Gemini CLI requests through an available profile. |
-| Claude Code | Save your current sign-in or add another account. Each saved profile opens new Claude Code sessions in its own configuration directory. |
+| **Codex** | Sign in with ChatGPT, save the current sign-in, or import `auth.json`. Switching sets the default for new sessions. Restart existing sessions to apply the change. |
+| **Gemini** | Track Antigravity quota, switch saved accounts, or route Gemini CLI requests through an available profile with the bundled `gemini-pool` utility. |
+| **Claude Code** | Save an existing sign-in or add another account. Each saved profile opens Claude Code in its own configuration directory. |
 
-Choose **Add account** from Overview, or open a provider's view to see its sign-in options. Existing Codex sessions may need a restart to pick up a new default.
-
-## Settings
-
-| Page | Controls |
-| --- | --- |
-| **General** | Background refresh from 30 seconds to 1 hour, optional Codex auto-switching, the default Gemini app, launch visibility, and Windows startup. |
-| **Dashboard** | Theme, active view, opacity when unfocused, compact mode, pinning, edge snapping, and screen corner or position reset. |
-| **Accounts** | Gemini and Codex profile details, folder discovery, manual entries, and sign-in. Claude Code profile management is on the Claude Code dashboard. |
-| **Remote SSH** | Detection of active VS Code Remote SSH sessions and a list of additional hosts. |
-| **About** | Version, GitHub repository, stars, issue reporting, and license. |
-
-Automatic Codex switching is off by default. When enabled, it uses recent quota readings and selects a saved account with quota above your threshold when the current account reaches that threshold.
+Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
 ## Build from source
 
-Use CMake 3.22 or newer, a C++20 compiler, and Qt 6.5 or newer with Widgets, SQL, and Network.
+Install CMake 3.22+, a C++20 compiler, and Qt 6.5+ development packages for Widgets, Network, and SQL with the SQLite driver. If CMake does not find Qt, add `-DCMAKE_PREFIX_PATH=/path/to/Qt` to the configure command.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/Qt"
+~~~sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
-```
+~~~
 
-With Qt 6.7 or newer on Linux or macOS, `cmake --install build --config Release --prefix dist` stages the app, CLI, and Qt runtime in `dist`.
+On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --install build --config Release --prefix dist` stages a Linux or macOS package.
 
-Application entry points are in `src/app` and `src/cli`. Provider integrations are in `src/collectors`, shared storage and settings are in `src/core`, and desktop views are in `src/ui`.
-
-## How betas are published
-
-[GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) packages Windows, Linux, and macOS before publishing each qualifying commit on the first-parent history of `main`. Changes limited to the README, documentation, license, or workflows leave the beta number unchanged.
+[GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) builds and checks every platform asset before publishing a beta. Documentation and workflow-only commits leave the beta number unchanged.
 
 ## License and credits
 
-Universal Agent Switcher uses the [MIT License](LICENSE). Release archives include [Qt notices and corresponding source information](docs/third-party/README.md).
+[MIT License](LICENSE). See the [Qt and third-party notices](docs/third-party/README.md) for the release runtime and its corresponding source.
 
-The account workflows were inspired by [Codex Switcher](https://github.com/Lampese/codex-switcher) and [claude-swap](https://github.com/realiti4/claude-swap).
-
-[Star the project](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/stargazers) · [Report an issue](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/issues/new)
+Account workflows were inspired by [Codex Switcher](https://github.com/Lampese/codex-switcher) and [claude-swap](https://github.com/realiti4/claude-swap).

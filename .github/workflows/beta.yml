@@ -98,7 +98,7 @@ jobs:
             git checkout --detach $beta.commit
             $build = "$env:RUNNER_TEMP/build-$($beta.version)"
             $bundle = "$env:RUNNER_TEMP/package-$($beta.version)"
-            $archive = "$archives/Universal-Agent-Switcher-$($beta.version)-$env:PLATFORM"
+            $archive = Join-Path $archives "Universal-Agent-Switcher-$($beta.version)-$env:PLATFORM"
             $configure = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DUNIVERSAL_AGENT_VERSION=$($beta.version)",
                            "-DUNIVERSAL_AGENT_REPOSITORY=https://github.com/$env:GITHUB_REPOSITORY")
             if ($IsWindows) {
@@ -148,9 +148,14 @@ jobs:
               Compress-Archive -Path "$bundle/*" -DestinationPath "$archive.zip"
               $msiVersion = $beta.version -replace '^0\.1\.0-beta', '0.0.'
               & "$env:RUNNER_TEMP/wix/wix.exe" build $installer -arch x64 -d "PackageDir=$bundle" -d "MsiVersion=$msiVersion" -out "$archive.msi"
+              $msiPath = (Resolve-Path -LiteralPath "$archive.msi").ProviderPath
               $extracted = Join-Path $env:RUNNER_TEMP "msi-$($beta.version)"
-              $msi = Start-Process msiexec.exe -ArgumentList "/a `"$archive.msi`" /qn TARGETDIR=`"$extracted`"" -WindowStyle Hidden -Wait -PassThru
-              if ($msi.ExitCode -ne 0) { throw "MSI extraction failed with code $($msi.ExitCode)." }
+              $msiLog = Join-Path $env:RUNNER_TEMP "msi-$($beta.version).log"
+              $msi = Start-Process msiexec.exe -ArgumentList "/a `"$msiPath`" /qn TARGETDIR=`"$extracted`" /l*v `"$msiLog`"" -WindowStyle Hidden -Wait -PassThru
+              if ($msi.ExitCode -ne 0) {
+                Get-Content -LiteralPath $msiLog -Tail 36 -ErrorAction SilentlyContinue
+                throw "MSI extraction failed with code $($msi.ExitCode)."
+              }
               $installedDesktop = Get-ChildItem $extracted -Recurse -File -Filter UniversalAgentSwitcher.exe
               if (!$installedDesktop) { throw 'MSI is missing the desktop application.' }
               $installedDir = $installedDesktop.Directory.FullName
