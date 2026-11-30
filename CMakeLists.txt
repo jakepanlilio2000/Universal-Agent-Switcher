@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(UNIVERSAL_AGENT_VERSION "0.1.0-beta1" CACHE STRING "Version displayed by the desktop app")
+set(UNIVERSAL_AGENT_VERSION "${PROJECT_VERSION}" CACHE STRING "Version displayed by the desktop app")
 set(UNIVERSAL_AGENT_REPOSITORY "https://github.com/jakepanlilio2000/Universal-Agent-Switcher" CACHE STRING "Project repository URL")
 
 if(WIN32 AND EXISTS "C:/Qt/6.8.2/msvc2022_64")

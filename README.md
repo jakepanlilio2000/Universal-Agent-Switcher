@@ -3,13 +3,13 @@
   <h1>Universal Agent Switcher</h1>
   <p>Switch accounts and check quota for Codex, Gemini, and Claude Code from your system tray.</p>
   <p>
-    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases">Download a beta</a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases/latest">Download stable</a>
     · <a href="#getting-started">Get started</a>
     · <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/issues/new">Report an issue</a>
   </p>
   <p>
-    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml"><img src="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml/badge.svg" alt="Beta release workflow"></a>
-    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases"><img src="https://img.shields.io/github/v/release/jakepanlilio2000/Universal-Agent-Switcher?include_prereleases&amp;label=beta" alt="Latest beta"></a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml"><img src="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml/badge.svg" alt="Release workflow"></a>
+    <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases/latest"><img src="https://img.shields.io/github/v/release/jakepanlilio2000/Universal-Agent-Switcher?label=stable" alt="Latest stable release"></a>
     <a href="https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases"><img src="https://img.shields.io/github/downloads/jakepanlilio2000/Universal-Agent-Switcher/total?label=downloads" alt="Release downloads"></a>
     <a href="#download"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-176BAD" alt="Windows, Linux, and macOS"></a>
     <a href="#build-from-source"><img src="https://img.shields.io/badge/Qt-6-41CD52?logo=qt&amp;logoColor=white" alt="Qt 6"></a>
@@ -31,15 +31,15 @@
 
 ## Download
 
-Pick the asset that matches your system from the [beta releases](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases). Filenames start with the application name and beta version.
+Pick the asset that matches your system from the [latest stable release](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases/latest). Earlier versions and pre-releases are on the [releases page](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/releases).
 
 | Platform | Asset suffix | How to open it |
 | --- | --- | --- |
-| Windows x64 | `-windows-x64.msi` | Run the installer, then open Universal Agent Switcher from Start. |
+| Windows x64 | `-windows-x64.msi` | Run Setup, review the MIT license, and choose whether to create a desktop shortcut or start the app when you sign in. |
 | Windows x64, portable | `-windows-x64.zip` | Extract the ZIP and run `UniversalAgentSwitcher.exe` from the extracted folder. |
 | Linux x64 or ARM64, glibc | `-linux-x64.tar.gz` or `-linux-arm64.tar.gz` | Extract the archive and run `./bin/UniversalAgentSwitcher`. Qt and SQLite are bundled. |
 | Alpine Linux 3.23, x64 or ARM64 | `-linux-musl-x64.tar.gz` or `-linux-musl-arm64.tar.gz` | Install the Qt runtime below, extract the archive, then run `./bin/UniversalAgentSwitcher`. |
-| macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. Beta bundles are not Developer ID signed or notarized. |
+| macOS on Apple silicon or Intel | `-macos-universal.zip` | Extract the ZIP and open `UniversalAgentSwitcher.app`. Bundles are unsigned and unnotarized. |
 
 ### Linux compatibility
 
@@ -80,11 +80,11 @@ cmake --build build --config Release
 
 On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --install build --config Release --prefix dist` stages a Linux or macOS package.
 
-[GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) builds and checks every platform asset before publishing a beta. Documentation and workflow-only commits leave the beta number unchanged.
+[GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) builds and checks every platform asset before publishing. Documentation and workflow-only commits leave the beta number unchanged. A release commit with the `Stable-Release` trailer promotes the current version to stable and starts betas for the next minor version.
 
-Each new beta includes a changelog in its release notes and as a downloadable Markdown file. The changelog uses the release commit's message and links to the changes since the preceding beta.
+Each new release includes a changelog in its release notes and as a downloadable Markdown file. The changelog uses the release commit's message and links to the preceding release.
 
-If publication fails after every package job passes, run **Beta releases** again with that run's ID in `artifact_run_id`. The release workflow uses the repository's `BETA_TAG_PUSH_KEY` deploy key for missing tags, including commits with older workflow files. Forks can use GitHub's workflow token or push the matching tags before publishing.
+If publication fails after every package job passes, run **Releases** again with that run's ID in `artifact_run_id`. The release workflow uses the repository's `BETA_TAG_PUSH_KEY` deploy key for missing tags, including commits with older workflow files. Forks can use GitHub's workflow token or push the matching tags before publishing.
 
 ## License and credits
 

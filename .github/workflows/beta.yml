@@ -1,4 +1,4 @@
-name: Beta releases
+name: Releases
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       artifact_run_id:
-        description: Reuse packages from a previous beta run whose package jobs passed
+        description: Reuse packages from a previous release run whose package jobs passed
         type: string
         required: false
 
@@ -27,7 +27,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Find unpublished beta versions
+      - name: Find unpublished versions
         id: plan
         shell: pwsh
         env:
@@ -36,15 +36,28 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $ignored = '^(\.github/(workflows|scripts)|docs?|documentation)/|(^|/)(readme|changelog|license|notice|authors)(\.[^/]*)?$|\.(md|markdown|rst|adoc|asciidoc)$'
           $pending = [System.Collections.Generic.List[object]]::new()
+          $minor = 1
           $number = 0
-          $tags = @(git tag --list 'v0.1.0-beta*')
+          $tags = @(git tag --list 'v0.*')
           $published = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
           $previousTag = ''
           foreach ($commit in (git rev-list --first-parent --reverse HEAD)) {
             $paths = @(git diff-tree --root --first-parent -m --no-commit-id --name-only --no-renames -r $commit)
             if (-not ($paths -notmatch $ignored)) { continue }
-            $number++
-            $version = "0.1.0-beta$number"
+            $series = "0.$minor.0"
+            $promotion = git show -s --format='%(trailers:key=Stable-Release,valueonly,separator=%x2C)' $commit
+            $isStable = ![string]::IsNullOrWhiteSpace($promotion)
+            if ($isStable) {
+              if ($promotion -cne $series) { throw "Expected Stable-Release: $series, found $promotion." }
+              $version = $series
+              $msiVersion = $series
+              $minor++
+              $number = 0
+            } else {
+              $number++
+              $version = "$series-beta$number"
+              $msiVersion = "0.$($minor - 1).$number"
+            }
             $tag = "v$version"
             if ($tag -in $tags) {
               if ((git rev-list -n 1 $tag) -ne $commit) {
@@ -54,7 +67,7 @@ jobs:
               throw "The published release $tag is missing its tag."
             }
             if ($tag -notin $published) {
-              $pending.Add(@{ commit = $commit; version = $version; tag = $tag; previousTag = $previousTag })
+              $pending.Add(@{ commit = $commit; version = $version; tag = $tag; previousTag = $previousTag; isStable = $isStable; msiVersion = $msiVersion })
             }
             $previousTag = $tag
           }
@@ -86,13 +99,19 @@ jobs:
       - name: Install WiX Toolset
         if: runner.os == 'Windows'
         shell: pwsh
-        run: dotnet tool install --tool-path "$env:RUNNER_TEMP/wix" wix --version 5.0.2
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/wix" wix --version 5.0.2
+          & "$env:RUNNER_TEMP/wix/wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
       - name: Build and package
         shell: pwsh
         env:
           BETAS: ${{ needs.plan.outputs.versions }}
           PLATFORM: ${{ matrix.platform }}
           DOTNET_ROLL_FORWARD: Major
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $archives = Join-Path $env:RUNNER_TEMP archives
@@ -100,6 +119,8 @@ jobs:
           if ($IsWindows) {
             $installer = Join-Path $env:RUNNER_TEMP 'UniversalAgentSwitcher.wxs'
             Copy-Item -LiteralPath 'packaging/windows/UniversalAgentSwitcher.wxs' -Destination $installer
+            $installerSmoke = Join-Path $env:RUNNER_TEMP 'test-windows-installer.ps1'
+            Copy-Item -LiteralPath '.github/scripts/test-windows-installer.ps1' -Destination $installerSmoke
             $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
             $visualStudio = & $vswhere -latest -version '[17,18)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
             $redistVersion = (Get-Content -LiteralPath "$visualStudio/VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt").Trim()
@@ -157,8 +178,10 @@ jobs:
 
             if ($IsWindows) {
               Compress-Archive -Path "$bundle/*" -DestinationPath "$archive.zip"
-              $msiVersion = $beta.version -replace '^0\.1\.0-beta', '0.0.'
-              & "$env:RUNNER_TEMP/wix/wix.exe" build $installer -arch x64 -d "PackageDir=$bundle" -d "MsiVersion=$msiVersion" -out "$archive.msi"
+              $licenseRtf = Join-Path $env:RUNNER_TEMP 'License.rtf'
+              $licenseText = (Get-Content -LiteralPath LICENSE -Raw).TrimEnd().Replace('\','\\').Replace('{','\{').Replace('}','\}') -replace '\r?\n','\par '
+              [IO.File]::WriteAllText($licenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs19 $licenseText}")
+              & "$env:RUNNER_TEMP/wix/wix.exe" build $installer -arch x64 -ext WixToolset.UI.wixext -d "PackageDir=$bundle" -d "MsiVersion=$($beta.msiVersion)" -d "LicenseRtf=$licenseRtf" -out "$archive.msi"
               $msiPath = (Resolve-Path -LiteralPath "$archive.msi").ProviderPath
               $extracted = Join-Path $env:RUNNER_TEMP "msi-$($beta.version)"
               $msiLog = Join-Path $env:RUNNER_TEMP "msi-$($beta.version).log"
@@ -174,6 +197,9 @@ jobs:
                 throw 'MSI is missing the SQLite driver or Visual C++ runtime.'
               }
               & "$installedDir/gemini-pool.exe" --status
+              if ($beta.isStable -and $beta.previousTag) {
+                & $installerSmoke -MsiPath $msiPath -Version $beta.msiVersion -PreviousTag $beta.previousTag
+              }
             } else {
               ditto -c -k --sequesterRsrc $bundle "$archive.zip"
             }
@@ -271,7 +297,7 @@ jobs:
           if ($env:ARTIFACT_RUN_ID -notmatch '^[0-9]+$') { throw 'Enter a numeric workflow run ID.' }
           $source = gh run view $env:ARTIFACT_RUN_ID --repo $env:GITHUB_REPOSITORY --json workflowName,headBranch,headSha,status,event,jobs | ConvertFrom-Json
           $packaging = $source.jobs | Where-Object { $_.name.StartsWith('package (') -or $_.name.StartsWith('package-linux (') }
-          if ($source.workflowName -ne 'Beta releases' -or $source.headBranch -ne 'main' -or
+          if ($source.workflowName -notin 'Beta releases','Releases' -or $source.headBranch -ne 'main' -or
               $source.status -ne 'completed' -or $source.event -notin 'push','workflow_dispatch' -or
               !$packaging -or ($packaging.conclusion -ne 'success')) {
             throw 'The source run must have completed every package job successfully on main.'
@@ -286,7 +312,7 @@ jobs:
           merge-multiple: true
           github-token: ${{ github.token }}
           run-id: ${{ inputs.artifact_run_id || github.run_id }}
-      - name: Create missing beta tags
+      - name: Create missing release tags
         shell: bash
         env:
           BETAS: ${{ needs.plan.outputs.versions }}
@@ -312,7 +338,7 @@ jobs:
               git push "$remote" "$commit:$ref"
             fi
           done <<< "$tags"
-      - name: Publish prereleases
+      - name: Publish releases
         shell: pwsh
         env:
           BETAS: ${{ needs.plan.outputs.versions }}
@@ -329,7 +355,7 @@ jobs:
             }
             $changelog = "$prefix-changelog.md"
             $subject = git show -s --format=%s $beta.commit
-            $details = (git show -s --format=%b $beta.commit) -join "`n"
+            $details = ((git show -s --format=%b $beta.commit) -join "`n") -replace '(?m)^Stable-Release: [^\r\n]+\r?\n?'
             $notes = @("## Changes in $($beta.tag)", '', "- $subject")
             if ($details.Trim()) { $notes += @('', $details.Trim()) }
             $repoUrl = "https://github.com/$env:GITHUB_REPOSITORY"
@@ -338,14 +364,16 @@ jobs:
             }
             $notes | Set-Content -LiteralPath $changelog -Encoding utf8
             $packages += $changelog
+            $latest = if ($beta.isStable) { 'true' } else { 'false' }
+            $prerelease = if ($beta.isStable) { 'false' } else { 'true' }
             $draft = & {
               $PSNativeCommandUseErrorActionPreference = $false
               gh release view $beta.tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
             }
             if ($draft -eq 'true') {
               gh release upload $beta.tag @packages --repo $env:GITHUB_REPOSITORY --clobber
-              gh release edit $beta.tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease --latest=false --notes-file $changelog
+              gh release edit $beta.tag --repo $env:GITHUB_REPOSITORY --draft=false "--prerelease=$prerelease" "--latest=$latest" --notes-file $changelog
             } else {
-              gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --verify-tag --title "Universal Agent Switcher $($beta.version)" --notes-file $changelog --prerelease --latest=false
+              gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --verify-tag --title "Universal Agent Switcher $($beta.version)" --notes-file $changelog "--prerelease=$prerelease" "--latest=$latest"
             }
           }

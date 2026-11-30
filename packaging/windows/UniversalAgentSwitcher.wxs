@@ -1,4 +1,5 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Universal Agent Switcher"
            Manufacturer="Universal Agent Switcher contributors"
            Version="$(var.MsiVersion)"
@@ -6,13 +7,16 @@
            UpgradeCode="985F3114-FA49-42CC-8D1F-EC825342CDFF">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Universal Agent Switcher is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Universal Agent Switcher" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
 
-    <Feature Id="Application" Title="Universal Agent Switcher">
+    <Feature Id="Application" Title="Universal Agent Switcher" AllowAbsent="no">
       <Component Directory="INSTALLFOLDER">
         <File Id="DesktopApp" Source="$(var.PackageDir)\UniversalAgentSwitcher.exe" KeyPath="yes">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
@@ -22,6 +26,48 @@
       <Files Directory="INSTALLFOLDER" Include="$(var.PackageDir)\**">
         <Exclude Files="$(var.PackageDir)\UniversalAgentSwitcher.exe" />
       </Files>
+      <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="2" AllowAdvertise="no">
+        <Component Directory="DesktopFolder">
+          <Shortcut Id="DesktopLink" Name="Universal Agent Switcher" Target="[#DesktopApp]" WorkingDirectory="INSTALLFOLDER" />
+          <RegistryValue Root="HKCU" Key="Software\Universal Agent Switcher" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Feature>
+      <Feature Id="StartWithWindows" Title="Start at Windows sign-in" Level="2" AllowAdvertise="no">
+        <Component Directory="TARGETDIR">
+          <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="GeminiQuotaTray"
+                         Type="string" Value="&quot;[#DesktopApp]&quot; --minimized" KeyPath="yes" />
+        </Component>
+      </Feature>
     </Feature>
+
+    <UI>
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="SetupOptionsDlg"
+               Order="10" Condition="LicenseAccepted = &quot;1&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="SetupOptionsDlg"
+               Order="10" Condition="NOT Installed" />
+      <Dialog Id="SetupOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Title" Type="Text" X="15" Y="12" Width="340" Height="18" Text="{\WixUI_Font_Title}Installation options" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Description" Type="Text" X="20" Y="62" Width="330" Height="22" Text="Choose which options to add with Universal Agent Switcher." />
+        <Control Id="Desktop" Type="CheckBox" X="20" Y="94" Width="330" Height="18" Property="UAS_DESKTOP" CheckBoxValue="1"
+                 Text="Create a desktop shortcut" />
+        <Control Id="Startup" Type="CheckBox" X="20" Y="119" Width="330" Height="18" Property="UAS_STARTUP" CheckBoxValue="1"
+                 Text="Start Universal Agent Switcher when I sign in" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back">
+          <Publish Event="NewDialog" Value="LicenseAgreementDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next">
+          <Publish Event="AddLocal" Value="DesktopShortcut" Order="1" Condition="UAS_DESKTOP = &quot;1&quot;" />
+          <Publish Event="Remove" Value="DesktopShortcut" Order="2" Condition="NOT UAS_DESKTOP" />
+          <Publish Event="AddLocal" Value="StartWithWindows" Order="3" Condition="UAS_STARTUP = &quot;1&quot;" />
+          <Publish Event="Remove" Value="StartWithWindows" Order="4" Condition="NOT UAS_STARTUP" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="5" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
   </Package>
 </Wix>

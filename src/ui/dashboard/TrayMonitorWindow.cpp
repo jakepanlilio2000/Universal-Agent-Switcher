@@ -105,11 +105,7 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
         m_refreshTimer.start(2000);
     }
 
-    QString autostartInit;
-    if (enableBackgroundCollectors && !m_store->get_setting(QStringLiteral("autostart_initialized"), autostartInit)) {
-        AutostartManager::set_enabled(true);
-        m_store->set_setting(QStringLiteral("autostart_initialized"), QStringLiteral("1"));
-    } else if (enableBackgroundCollectors) {
+    if (enableBackgroundCollectors) {
         AutostartManager::sync_executable_path();
     }
 
