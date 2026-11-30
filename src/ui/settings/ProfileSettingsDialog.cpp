@@ -70,7 +70,7 @@ ProfileSettingsDialog::ProfileSettingsDialog(std::shared_ptr<QuotaStore> store, 
         "QLabel#SettingsGroup { color: white; font-size: 15px; font-weight: 650; }"
         "QListWidget#SettingsNavigation { background: #0C1423; color: #CBD5E1;"
         " border: 1px solid #29364A; border-radius: 9px; padding: 5px; outline: 0; }"
-        "QListWidget#SettingsNavigation::item { padding: 10px; border: 1px solid transparent; border-radius: 6px; }"
+        "QListWidget#SettingsNavigation::item { padding: 0 10px; border: 1px solid transparent; border-radius: 6px; }"
         "QListWidget#SettingsNavigation::item:hover { background: #1E293B; }"
         "QListWidget#SettingsNavigation::item:selected { background: #214384; color: white; }"
         "QListWidget#SettingsNavigation::item:focus { border-color: #93C5FD; }"
@@ -129,7 +129,8 @@ void ProfileSettingsDialog::setupUi()
         layout->addWidget(descriptionLabel);
         scroll->setWidget(page);
         pages->addWidget(scroll);
-        navigation->addItem(name);
+        auto *entry = new QListWidgetItem(name, navigation);
+        entry->setSizeHint(QSize(0, navigation->fontMetrics().height() + 20));
         return layout;
     };
     auto addSection = [](QVBoxLayout *page, const QString &title) {
@@ -282,8 +283,10 @@ void ProfileSettingsDialog::setupUi()
     ssh->addWidget(m_remoteSshStatusLabel);
     remote->addStretch();
 
-    auto *about = addPage(QStringLiteral("About"), QStringLiteral("Universal Agent Switcher %1").arg(QStringLiteral(UNIVERSAL_AGENT_VERSION)));
+    auto *about = addPage(QStringLiteral("About"),
+                         QStringLiteral("Switch accounts and check usage limits for Codex, Gemini, and Claude Code from your system tray."));
     auto *project = addSection(about, QStringLiteral("Project"));
+    project->addWidget(new QLabel(QStringLiteral("Universal Agent Switcher %1").arg(QStringLiteral(UNIVERSAL_AGENT_VERSION))));
     const QString repository = QStringLiteral(UNIVERSAL_AGENT_REPOSITORY);
     for (const auto &[name, path] : {
             std::pair{QStringLiteral("GitHub repository"), QString()},
