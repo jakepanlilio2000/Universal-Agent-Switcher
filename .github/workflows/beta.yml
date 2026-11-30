@@ -1,4 +1,4 @@
-name: Windows beta
+name: Beta releases
 
 on:
   push:
@@ -6,23 +6,22 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: windows-beta-release
+  group: beta-release
   queue: max
 
 jobs:
-  release:
+  plan:
     if: github.ref == 'refs/heads/main'
-    runs-on: windows-2022
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
-
+      contents: read
+    outputs:
+      versions: ${{ steps.plan.outputs.versions }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - name: Find unpublished beta versions
         id: plan
         shell: pwsh
@@ -43,53 +42,132 @@ jobs:
               if ((git rev-list -n 1 $tag) -ne $commit) {
                 throw "$tag already points to a different commit."
               }
-              $published = gh release view $tag --json tagName --jq .tagName 2>$null
+              $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
               if ($LASTEXITCODE -eq 0 -and $published -eq $tag) { continue }
             }
             $pending.Add(@{ commit = $commit; version = $version; tag = $tag })
           }
-          ConvertTo-Json -InputObject $pending.ToArray() | Set-Content "$env:RUNNER_TEMP/betas.json"
-          "pending=$($pending.Count -gt 0)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
-          exit 0
+          "versions=$(ConvertTo-Json -Compress -InputObject $pending.ToArray())" >> $env:GITHUB_OUTPUT
 
-      - name: Install Qt
-        if: steps.plan.outputs.pending == 'true'
-        uses: jurplel/install-qt-action@v4
+  package:
+    needs: plan
+    if: needs.plan.outputs.versions != '[]'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows-x64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: macos-15
+            platform: macos-universal
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libxcb-cursor0 libxkbcommon-x11-0
+      - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.2'
-          arch: win64_msvc2022_64
-
-      - name: Build Windows packages
-        if: steps.plan.outputs.pending == 'true'
-        shell: pwsh
-        run: |
-          $betas = Get-Content "$env:RUNNER_TEMP/betas.json" -Raw | ConvertFrom-Json
-          foreach ($beta in $betas) {
-            git checkout --detach $beta.commit
-            if ($LASTEXITCODE) { throw "Could not check out $($beta.commit)." }
-            $build = "$env:RUNNER_TEMP/build-$($beta.version)"
-            $bundle = "$env:RUNNER_TEMP/package-$($beta.version)"
-            cmake -S . -B $build -G "Visual Studio 17 2022" -A x64 "-DUNIVERSAL_AGENT_VERSION=$($beta.version)" "-DUNIVERSAL_AGENT_REPOSITORY=https://github.com/$env:GITHUB_REPOSITORY"
-            if ($LASTEXITCODE) { throw "Configure failed for $($beta.version)." }
-            cmake --build $build --config Release --parallel 2
-            if ($LASTEXITCODE) { throw "Build failed for $($beta.version)." }
-            New-Item -ItemType Directory $bundle -Force | Out-Null
-            Copy-Item "$build/Release/UniversalAgentSwitcher.exe","$build/Release/gemini-pool.exe" -Destination $bundle
-            windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --exclude-plugins qsqlodbc,qsqlpsql,qsqlmimer "$bundle/UniversalAgentSwitcher.exe"
-            if ($LASTEXITCODE) { throw "Qt packaging failed for $($beta.version)." }
-            Copy-Item -LiteralPath 'docs/third-party' -Destination "$bundle/licenses" -Recurse
-            Compress-Archive -Path "$bundle/*" -DestinationPath "$env:RUNNER_TEMP/Universal-Agent-Switcher-$($beta.version)-windows-x64.zip" -Force
-          }
-
-      - name: Publish prereleases
-        if: steps.plan.outputs.pending == 'true'
+      - name: Build and package
         shell: pwsh
         env:
+          BETAS: ${{ needs.plan.outputs.versions }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archives = Join-Path $env:RUNNER_TEMP archives
+          New-Item -ItemType Directory $archives | Out-Null
+          foreach ($beta in ($env:BETAS | ConvertFrom-Json)) {
+            git checkout --detach $beta.commit
+            $build = "$env:RUNNER_TEMP/build-$($beta.version)"
+            $bundle = "$env:RUNNER_TEMP/package-$($beta.version)"
+            $archive = "$archives/Universal-Agent-Switcher-$($beta.version)-$env:PLATFORM"
+            $configure = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DUNIVERSAL_AGENT_VERSION=$($beta.version)",
+                           "-DUNIVERSAL_AGENT_REPOSITORY=https://github.com/$env:GITHUB_REPOSITORY")
+            if ($IsWindows) {
+              $configure += @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+            } else {
+              $configure += @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release')
+              if ($IsMacOS) { $configure += '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' }
+            }
+            cmake -S . -B $build @configure
+            cmake --build $build --config Release --parallel 2
+
+            if ($IsWindows) {
+              New-Item -ItemType Directory $bundle | Out-Null
+              Copy-Item "$build/Release/UniversalAgentSwitcher.exe","$build/Release/gemini-pool.exe" -Destination $bundle
+              windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --exclude-plugins qsqlodbc,qsqlpsql,qsqlmimer "$bundle/UniversalAgentSwitcher.exe"
+              Copy-Item -LiteralPath 'docs/third-party' -Destination "$bundle/licenses" -Recurse
+              Copy-Item -LiteralPath LICENSE -Destination $bundle
+              $desktop = "$bundle/UniversalAgentSwitcher.exe"
+              $cli = "$bundle/gemini-pool.exe"
+            } else {
+              cmake --install $build --config Release --prefix $bundle
+              if ($IsMacOS) {
+                $desktop = "$bundle/UniversalAgentSwitcher.app/Contents/MacOS/UniversalAgentSwitcher"
+                $cli = "$bundle/UniversalAgentSwitcher.app/Contents/MacOS/gemini-pool"
+                lipo -verify_arch arm64 x86_64 $desktop
+                lipo -verify_arch arm64 x86_64 $cli
+              } else {
+                $desktop = "$bundle/bin/UniversalAgentSwitcher"
+                $cli = "$bundle/bin/gemini-pool"
+              }
+            }
+
+            if (!(Test-Path -LiteralPath $desktop) -or !(Test-Path -LiteralPath $cli) -or
+                !(Get-ChildItem $bundle -Recurse -File | Where-Object Name -in 'qsqlite.dll','libqsqlite.so','libqsqlite.dylib')) {
+              throw "The $env:PLATFORM package is missing the application, CLI, or SQLite driver."
+            }
+            Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+            & $cli --status
+
+            if ($IsWindows) {
+              Compress-Archive -Path "$bundle/*" -DestinationPath "$archive.zip"
+            } elseif ($IsMacOS) {
+              ditto -c -k --sequesterRsrc $bundle "$archive.zip"
+            } else {
+              tar -czf "$archive.tar.gz" -C $bundle .
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ runner.temp }}/archives/*
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [plan, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Publish prereleases
+        shell: pwsh
+        env:
+          BETAS: ${{ needs.plan.outputs.versions }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $betas = Get-Content "$env:RUNNER_TEMP/betas.json" -Raw | ConvertFrom-Json
-          foreach ($beta in $betas) {
-            $archive = "$env:RUNNER_TEMP/Universal-Agent-Switcher-$($beta.version)-windows-x64.zip"
-            gh release create $beta.tag $archive --repo $env:GITHUB_REPOSITORY --target $beta.commit --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
-            if ($LASTEXITCODE) { throw "Publish failed for $($beta.version)." }
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($beta in ($env:BETAS | ConvertFrom-Json)) {
+            $prefix = "archives/Universal-Agent-Switcher-$($beta.version)"
+            $packages = @("$prefix-windows-x64.zip", "$prefix-linux-x64.tar.gz", "$prefix-macos-universal.zip")
+            foreach ($file in $packages) {
+              if (!(Test-Path -LiteralPath $file)) { throw "Missing release asset $file" }
+            }
+            gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --target $beta.commit --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
           }

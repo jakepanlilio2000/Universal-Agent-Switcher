@@ -110,10 +110,6 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
         AutostartManager::sync_executable_path();
     }
 
-    if (m_autostartAction) {
-        m_autostartAction->setChecked(AutostartManager::is_enabled());
-    }
-
     QString pinnedVal;
     if (m_store->get_setting(QStringLiteral("widget_pinned"), pinnedVal)) {
         setPinned(pinnedVal == QStringLiteral("1"));
@@ -191,11 +187,6 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
         setCollapsed(true);
     }
 
-    syncThemeMenuChecks();
-    if (m_edgeSnapAction) {
-        m_edgeSnapAction->setChecked(m_edgeSnapEnabled);
-    }
-    syncOpacityMenuChecks();
     applyWindowTheme();
     updateEffectiveOpacity();
 
@@ -272,10 +263,10 @@ void TrayMonitorWindow::setupPopupWindow()
     m_closeBtn = new QPushButton(QStringLiteral("\u00D7"), m_headerBar);
     m_closeBtn->setObjectName(QStringLiteral("IconControl"));
     m_closeBtn->setFixedSize(28, 28);
-    m_closeBtn->setAccessibleName(QStringLiteral("Hide to system tray"));
+    m_closeBtn->setAccessibleName(QStringLiteral("Close dashboard"));
     m_closeBtn->setCursor(Qt::PointingHandCursor);
-    m_closeBtn->setToolTip(QStringLiteral("Hide to system tray"));
-    connect(m_closeBtn, &QPushButton::clicked, this, &TrayMonitorWindow::hide);
+    m_closeBtn->setToolTip(QStringLiteral("Close dashboard"));
+    connect(m_closeBtn, &QPushButton::clicked, this, &QWidget::close);
 
     row1Layout->addWidget(iconLabel, 0, Qt::AlignVCenter);
     row1Layout->addWidget(m_titleLabel, 0, Qt::AlignVCenter);
@@ -508,110 +499,10 @@ void TrayMonitorWindow::setupTray()
         "QMenu::separator { height: 1px; background-color: #334155; margin: 4px 8px; }"
     ));
 
-    m_pinAction = m_trayMenu->addAction(QStringLiteral("Keep Floating on Top"));
-    m_pinAction->setCheckable(true);
-    m_pinAction->setChecked(m_isPinned);
-    connect(m_pinAction, &QAction::toggled, this, &TrayMonitorWindow::setPinned);
-
-    m_collapseAction = m_trayMenu->addAction(QStringLiteral("Compact Mini Bar"));
-    m_collapseAction->setCheckable(true);
-    m_collapseAction->setChecked(m_isCollapsed);
-    connect(m_collapseAction, &QAction::toggled, this, &TrayMonitorWindow::setCollapsed);
-
-    m_themeMenu = m_trayMenu->addMenu(QStringLiteral("Theme"));
-    m_themeMenu->setStyleSheet(QStringLiteral(
-        "QMenu {"
-        "  background-color: #1E202E;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "  padding: 4px;"
-        "}"
-        "QMenu::item {"
-        "  padding: 6px 20px;"
-        "  border-radius: 4px;"
-        "}"
-        "QMenu::item:selected { background-color: #2D3043; }"
-    ));
-    m_themeActions.clear();
-    for (const auto &theme : WidgetThemes::allThemes()) {
-        QAction *themeAct = m_themeMenu->addAction(theme.displayName);
-        themeAct->setCheckable(true);
-        themeAct->setData(theme.id);
-        themeAct->setChecked(m_themeId == theme.id);
-        const QString idCopy = theme.id;
-        connect(themeAct, &QAction::triggered, this, [this, idCopy]() {
-            setThemeId(idCopy);
-        });
-        m_themeActions.append(themeAct);
-    }
-
-    m_edgeSnapAction = m_trayMenu->addAction(QStringLiteral("Snap to Screen Edges"));
-    m_edgeSnapAction->setCheckable(true);
-    m_edgeSnapAction->setChecked(m_edgeSnapEnabled);
-    connect(m_edgeSnapAction, &QAction::toggled, this, &TrayMonitorWindow::setEdgeSnapEnabled);
-
-    m_opacityMenu = m_trayMenu->addMenu(QStringLiteral("Unfocused Opacity"));
-    m_opacityMenu->setStyleSheet(QStringLiteral(
-        "QMenu {"
-        "  background-color: #1E202E;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "  padding: 4px;"
-        "}"
-        "QMenu::item {"
-        "  padding: 6px 20px;"
-        "  border-radius: 4px;"
-        "}"
-        "QMenu::item:selected { background-color: #2D3043; }"
-    ));
-    m_opacityPresetActions.clear();
-    static const int opacityPresets[] = {30, 45, 55, 75, 90, 100};
-    for (int pct : opacityPresets) {
-        QAction *presetAct = m_opacityMenu->addAction(
-            pct == 100 ? QStringLiteral("100% (Always Solid)") : QStringLiteral("%1%").arg(pct)
-        );
-        presetAct->setCheckable(true);
-        presetAct->setData(pct);
-        presetAct->setChecked(m_unfocusedOpacityPercent == pct);
-        connect(presetAct, &QAction::triggered, this, [this, pct]() {
-            setUnfocusedOpacityPercent(pct);
-        });
-        m_opacityPresetActions.append(presetAct);
-    }
-
-    auto *snapMenu = m_trayMenu->addMenu(QStringLiteral("Snap to Edge"));
-    snapMenu->setStyleSheet(m_opacityMenu->styleSheet());
-    connect(snapMenu->addAction(QStringLiteral("Top Left")), &QAction::triggered, this, [this]() {
-        snapToCorner(Qt::TopLeftCorner);
-    });
-    connect(snapMenu->addAction(QStringLiteral("Top Right")), &QAction::triggered, this, [this]() {
-        snapToCorner(Qt::TopRightCorner);
-    });
-    connect(snapMenu->addAction(QStringLiteral("Bottom Left")), &QAction::triggered, this, [this]() {
-        snapToCorner(Qt::BottomLeftCorner);
-    });
-    connect(snapMenu->addAction(QStringLiteral("Bottom Right")), &QAction::triggered, this, [this]() {
-        snapToCorner(Qt::BottomRightCorner);
-    });
-    snapMenu->addSeparator();
-    connect(snapMenu->addAction(QStringLiteral("Reset Floating Position")), &QAction::triggered, this, &TrayMonitorWindow::resetFloatingPosition);
-
-    auto *resetPosAction = m_trayMenu->addAction(QStringLiteral("Reset Floating Position"));
-    connect(resetPosAction, &QAction::triggered, this, &TrayMonitorWindow::resetFloatingPosition);
-
-    m_autostartAction = m_trayMenu->addAction(QStringLiteral("Start automatically with Windows"));
-    m_autostartAction->setCheckable(true);
-    m_autostartAction->setChecked(AutostartManager::is_enabled());
-    connect(m_autostartAction, &QAction::toggled, this, [](bool checked) {
-        AutostartManager::set_enabled(checked);
-    });
-
     auto *launchAction = m_trayMenu->addAction(QStringLiteral("Launch Best CLI"));
     connect(launchAction, &QAction::triggered, this, &TrayMonitorWindow::launchBestCli);
 
-    auto *configAction = m_trayMenu->addAction(QStringLiteral("Configure Profiles..."));
+    auto *configAction = m_trayMenu->addAction(QStringLiteral("Settings…"));
     connect(configAction, &QAction::triggered, this, &TrayMonitorWindow::openSettings);
 
     auto *refreshAction = m_trayMenu->addAction(QStringLiteral("Refresh Now"));
@@ -1249,9 +1140,6 @@ void TrayMonitorWindow::setPinned(bool pinned)
 {
     m_isPinned = pinned;
     updatePinButtonStyle();
-    if (m_pinAction && m_pinAction->isChecked() != m_isPinned) {
-        m_pinAction->setChecked(m_isPinned);
-    }
     if (m_store) {
         m_store->set_setting(QStringLiteral("widget_pinned"), m_isPinned ? QStringLiteral("1") : QStringLiteral("0"));
     }
@@ -1288,9 +1176,6 @@ void TrayMonitorWindow::setCollapsed(bool collapsed)
     if (m_collapseBtn) {
         m_collapseBtn->setText(m_isCollapsed ? QStringLiteral("+") : QStringLiteral("\u2212"));
         m_collapseBtn->setToolTip(m_isCollapsed ? QStringLiteral("Expand accounts") : QStringLiteral("Collapse to mini bar"));
-    }
-    if (m_collapseAction && m_collapseAction->isChecked() != m_isCollapsed) {
-        m_collapseAction->setChecked(m_isCollapsed);
     }
     if (m_store) {
         m_store->set_setting(QStringLiteral("widget_collapsed"), m_isCollapsed ? QStringLiteral("1") : QStringLiteral("0"));
@@ -1401,7 +1286,6 @@ bool TrayMonitorWindow::isChromaThemeEnabled() const
 void TrayMonitorWindow::setThemeId(const QString &themeId)
 {
     m_themeId = WidgetThemes::normalizeId(themeId);
-    syncThemeMenuChecks();
     if (m_store) {
         m_store->set_setting(QStringLiteral("widget_theme"), m_themeId);
     }
@@ -1424,9 +1308,6 @@ void TrayMonitorWindow::setEdgeSnapEnabled(bool enabled)
     if (!m_edgeSnapEnabled) {
         m_snappedEdges = 0;
     }
-    if (m_edgeSnapAction && m_edgeSnapAction->isChecked() != m_edgeSnapEnabled) {
-        m_edgeSnapAction->setChecked(m_edgeSnapEnabled);
-    }
     if (m_store) {
         m_store->set_setting(QStringLiteral("widget_edge_snap"), m_edgeSnapEnabled ? QStringLiteral("1") : QStringLiteral("0"));
         if (!m_edgeSnapEnabled) {
@@ -1446,7 +1327,6 @@ void TrayMonitorWindow::setUnfocusedOpacityPercent(int percent)
     if (m_store) {
         m_store->set_setting(QStringLiteral("widget_unfocused_opacity"), QString::number(m_unfocusedOpacityPercent));
     }
-    syncOpacityMenuChecks();
     updateEffectiveOpacity();
 }
 
@@ -1461,24 +1341,6 @@ double TrayMonitorWindow::effectiveTargetOpacity() const
 void TrayMonitorWindow::updateEffectiveOpacity()
 {
     setWindowOpacity(effectiveTargetOpacity());
-}
-
-void TrayMonitorWindow::syncOpacityMenuChecks()
-{
-    for (QAction *act : std::as_const(m_opacityPresetActions)) {
-        if (act) {
-            act->setChecked(act->data().toInt() == m_unfocusedOpacityPercent);
-        }
-    }
-}
-
-void TrayMonitorWindow::syncThemeMenuChecks()
-{
-    for (QAction *act : std::as_const(m_themeActions)) {
-        if (act) {
-            act->setChecked(act->data().toString() == m_themeId);
-        }
-    }
 }
 
 void TrayMonitorWindow::applyWindowTheme()
@@ -1977,29 +1839,6 @@ void TrayMonitorWindow::rebuildSwitchProfileMenu(const std::vector<ProfileSnapsh
             });
         }
     }
-
-    m_switchProfileMenu->addSeparator();
-
-    auto *prefAppAct = m_switchProfileMenu->addAction(QStringLiteral("Default Target: Antigravity App"));
-    prefAppAct->setCheckable(true);
-    prefAppAct->setChecked(m_preferredSurface == AntigravitySurface::App);
-    connect(prefAppAct, &QAction::triggered, this, [this]() {
-        setPreferredSurface(AntigravitySurface::App);
-    });
-
-    auto *prefIdeAct = m_switchProfileMenu->addAction(QStringLiteral("Default Target: Antigravity IDE"));
-    prefIdeAct->setCheckable(true);
-    prefIdeAct->setChecked(m_preferredSurface == AntigravitySurface::Ide);
-    connect(prefIdeAct, &QAction::triggered, this, [this]() {
-        setPreferredSurface(AntigravitySurface::Ide);
-    });
-
-    auto *prefVsCodeAct = m_switchProfileMenu->addAction(QStringLiteral("Default Target: VS Code"));
-    prefVsCodeAct->setCheckable(true);
-    prefVsCodeAct->setChecked(m_preferredSurface == AntigravitySurface::VsCode);
-    connect(prefVsCodeAct, &QAction::triggered, this, [this]() {
-        setPreferredSurface(AntigravitySurface::VsCode);
-    });
 }
 
 void TrayMonitorWindow::focusLiveProfile(const QString &accountEmail, const QString &surfaceStr)
@@ -2338,17 +2177,13 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
     showActivityBanner(QStringLiteral("Removed %1.").arg(removedLabel), QStringLiteral("info"), 3500);
 }
 
-void TrayMonitorWindow::setPreferredSurface(AntigravitySurface surface)
-{
-    m_preferredSurface = surface;
-    if (m_store) {
-        m_store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(surface));
-    }
-    reloadQuotas();
-}
-
 void TrayMonitorWindow::openSettings()
 {
+    if (m_settingsDialog && m_settingsDialog->isVisible()) {
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+        return;
+    }
     if (!m_settingsDialog) {
         m_settingsDialog = new ProfileSettingsDialog(m_store, this);
         connect(m_settingsDialog, &ProfileSettingsDialog::profilesUpdated, this, [this]() {
@@ -2374,6 +2209,16 @@ void TrayMonitorWindow::openSettings()
                         setUnfocusedOpacityPercent(pct);
                     }
                 }
+                QString value;
+                if (m_store->get_setting(QStringLiteral("widget_pinned"), value)) {
+                    setPinned(value == QStringLiteral("1"));
+                }
+                if (m_store->get_setting(QStringLiteral("widget_collapsed"), value)) {
+                    setCollapsed(value == QStringLiteral("1"));
+                }
+                if (m_store->get_setting(QStringLiteral("widget_provider_filter"), value) && value != m_providerFilter) {
+                    setProviderFilter(value);
+                }
             }
             if (m_poller) {
                 m_poller->poll_now();
@@ -2381,6 +2226,11 @@ void TrayMonitorWindow::openSettings()
             reloadQuotas();
         });
         connect(m_settingsDialog, &ProfileSettingsDialog::signInNewAccountRequested, this, &TrayMonitorWindow::startSignInNewAccount);
+        connect(m_settingsDialog, &ProfileSettingsDialog::codexSignInRequested, this, [this]() {
+            startSignInCodexAccount();
+        });
+        connect(m_settingsDialog, &ProfileSettingsDialog::dashboardPositionRequested, this, &TrayMonitorWindow::snapToCorner);
+        connect(m_settingsDialog, &ProfileSettingsDialog::resetDashboardPositionRequested, this, &TrayMonitorWindow::resetFloatingPosition);
     } else {
         m_settingsDialog->reloadFromStore();
     }
@@ -2486,6 +2336,11 @@ void TrayMonitorWindow::onRemoteSshStatusChanged()
 
 void TrayMonitorWindow::closeEvent(QCloseEvent *event)
 {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        event->accept();
+        QApplication::quit();
+        return;
+    }
     event->ignore();
     hide();
 }
@@ -2502,7 +2357,8 @@ void TrayMonitorWindow::changeEvent(QEvent *event)
 {
     if (event->type() == QEvent::ActivationChange) {
         m_isFocused = isActiveWindow();
-        if (!m_isPinned && !m_isFocused && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
+        if (!m_isPinned && !m_isFocused && QSystemTrayIcon::isSystemTrayAvailable() &&
+            !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
             hide();
         }
         updateEffectiveOpacity();

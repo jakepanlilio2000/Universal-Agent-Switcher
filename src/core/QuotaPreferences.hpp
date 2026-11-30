@@ -28,14 +28,13 @@ struct QuotaPreferences {
         };
     }
 
-    bool save(QuotaStore &store) const
+    QString serialized() const
     {
         const QJsonObject settings{
             {QStringLiteral("autoSwitchCodex"), autoSwitchCodex},
             {QStringLiteral("switchPercent"), switchPercent},
             {QStringLiteral("refreshSeconds"), refreshSeconds}
         };
-        return store.set_setting(QStringLiteral("quota_preferences"),
-            QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+        return QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact));
     }
 };

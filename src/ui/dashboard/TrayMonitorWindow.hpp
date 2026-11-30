@@ -64,7 +64,6 @@ public slots:
     void switchToBestProfile();
     void copyProfileEmail(const QString &accountEmail);
     void removeProfile(const QString &accountEmail);
-    void setPreferredSurface(AntigravitySurface surface);
     void openSettings();
     void setPinned(bool pinned);
     void togglePinned();
@@ -120,8 +119,6 @@ private:
     void updateEffectiveOpacity();
     void updatePinButtonStyle();
     void updateStatusPillStyle(int readyCount, int totalCount, double avgFraction);
-    void syncOpacityMenuChecks();
-    void syncThemeMenuChecks();
     QPoint applyStickyEdgesToPosition(const QPoint &basePos, const QSize &windowSize, const QRect &avail) const;
     QPoint snapPositionForScreen(const QPoint &desiredPos, const QSize &windowSize) const;
     void showActivityBanner(const QString &text, const QString &kind, int timeoutMs);
@@ -141,14 +138,6 @@ private:
     QSystemTrayIcon *m_trayIcon{nullptr};
     QMenu *m_trayMenu{nullptr};
     QMenu *m_switchProfileMenu{nullptr};
-    QMenu *m_themeMenu{nullptr};
-    QMenu *m_opacityMenu{nullptr};
-    QAction *m_pinAction{nullptr};
-    QAction *m_collapseAction{nullptr};
-    QAction *m_edgeSnapAction{nullptr};
-    QAction *m_autostartAction{nullptr};
-    QList<QAction*> m_themeActions;
-    QList<QAction*> m_opacityPresetActions;
     QWidget *m_headerBar{nullptr};
     QLabel *m_titleLabel{nullptr};
     QPushButton *m_collapseBtn{nullptr};

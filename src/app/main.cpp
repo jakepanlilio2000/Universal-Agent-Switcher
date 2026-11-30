@@ -36,8 +36,10 @@ int main(int argc, char *argv[])
     auto store = std::make_shared<QuotaStore>();
     TrayMonitorWindow trayMonitor(store);
 
-    const bool startMinimized = app.arguments().contains(QStringLiteral("--minimized"));
-    if (!startMinimized) {
+    QString startHidden;
+    store->get_setting(QStringLiteral("widget_start_hidden"), startHidden);
+    const bool startMinimized = app.arguments().contains(QStringLiteral("--minimized")) || startHidden == QStringLiteral("1");
+    if (!startMinimized || !QSystemTrayIcon::isSystemTrayAvailable()) {
         trayMonitor.showWidget();
     }
 

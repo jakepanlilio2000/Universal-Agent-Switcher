@@ -92,12 +92,20 @@ qt_add_executable(UniversalAgentSwitcher
     src/ui/settings/ProfileSettingsDialog.cpp
     src/ui/dashboard/TrayMonitorWindow.hpp
     src/ui/dashboard/TrayMonitorWindow.cpp
-    assets/app_icon.rc
     assets/resources.qrc
 )
 
+if(WIN32)
+    target_sources(UniversalAgentSwitcher PRIVATE assets/app_icon.rc)
+endif()
+
 set_target_properties(UniversalAgentSwitcher PROPERTIES
     WIN32_EXECUTABLE ON
+    MACOSX_BUNDLE ON
+    MACOSX_BUNDLE_BUNDLE_NAME "Universal Agent Switcher"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.jakepanlilio2000.UniversalAgentSwitcher"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
 )
 
 target_include_directories(UniversalAgentSwitcher PRIVATE
@@ -118,6 +126,7 @@ target_link_libraries(UniversalAgentSwitcher PRIVATE
 qt_add_executable(gemini-pool
     src/cli/gemini_pool.cpp
 )
+set_target_properties(gemini-pool PROPERTIES MACOSX_BUNDLE OFF)
 
 target_include_directories(gemini-pool PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -128,3 +137,25 @@ target_link_libraries(gemini-pool PRIVATE
     gemini_collectors
     Qt6::Network
 )
+
+if(UNIX AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
+    include(GNUInstallDirs)
+    install(TARGETS UniversalAgentSwitcher BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    if(APPLE)
+        set_target_properties(gemini-pool PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
+        install(TARGETS gemini-pool RUNTIME DESTINATION UniversalAgentSwitcher.app/Contents/MacOS)
+        set(deploy_options DEPLOY_TOOL_OPTIONS "-executable=UniversalAgentSwitcher.app/Contents/MacOS/gemini-pool")
+    else()
+        install(TARGETS gemini-pool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+    qt_generate_deploy_app_script(
+        TARGET UniversalAgentSwitcher
+        OUTPUT_SCRIPT deploy_script
+        NO_TRANSLATIONS
+        NO_UNSUPPORTED_PLATFORM_ERROR
+        ${deploy_options}
+    )
+    install(SCRIPT "${deploy_script}")
+    install(FILES LICENSE DESTINATION .)
+    install(DIRECTORY docs/third-party/ DESTINATION licenses)
+endif()

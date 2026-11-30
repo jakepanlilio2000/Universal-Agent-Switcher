@@ -7,6 +7,7 @@
 #include <QSqlError>
 #include <QVariant>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QMap>
 #include <QSet>
 #include <algorithm>
@@ -365,42 +366,25 @@ bool QuotaStore::createTablesIfMissing()
     return query.exec(createSettingsSql);
 }
 
+namespace {
+int64_t pacificMidnight(std::chrono::system_clock::time_point now, int daysFromToday)
+{
+    static const QTimeZone pacific("America/Los_Angeles");
+    const QTimeZone zone = pacific.isValid() ? pacific : QTimeZone(-8 * 3600);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
+    const auto date = QDateTime::fromMSecsSinceEpoch(elapsed.count(), zone).date().addDays(daysFromToday);
+    return date.startOfDay(zone).toSecsSinceEpoch();
+}
+}
+
 int64_t QuotaStore::next_midnight_pacific(std::chrono::system_clock::time_point nowPoint)
 {
-    try {
-        const auto *zone = std::chrono::locate_zone("America/Los_Angeles");
-        const auto localTime = zone->to_local(nowPoint);
-        const auto localDays = std::chrono::floor<std::chrono::days>(localTime);
-        const auto nextDay = localDays + std::chrono::days{1};
-        const auto nextMidnightLocal = std::chrono::local_time<std::chrono::system_clock::duration>{nextDay};
-        const auto nextMidnightUtc = zone->to_sys(nextMidnightLocal);
-        return std::chrono::duration_cast<std::chrono::seconds>(nextMidnightUtc.time_since_epoch()).count();
-    } catch (...) {
-        constexpr std::chrono::hours pacificOffset{-8};
-        const auto shifted = nowPoint + pacificOffset;
-        const auto days = std::chrono::floor<std::chrono::days>(shifted);
-        const auto nextDay = days + std::chrono::days{1};
-        const auto nextUtc = std::chrono::system_clock::time_point{nextDay} - pacificOffset;
-        return std::chrono::duration_cast<std::chrono::seconds>(nextUtc.time_since_epoch()).count();
-    }
+    return pacificMidnight(nowPoint, 1);
 }
 
 int64_t QuotaStore::last_midnight_pacific(std::chrono::system_clock::time_point nowPoint)
 {
-    try {
-        const auto *zone = std::chrono::locate_zone("America/Los_Angeles");
-        const auto localTime = zone->to_local(nowPoint);
-        const auto localDays = std::chrono::floor<std::chrono::days>(localTime);
-        const auto midnightLocal = std::chrono::local_time<std::chrono::system_clock::duration>{localDays};
-        const auto midnightUtc = zone->to_sys(midnightLocal);
-        return std::chrono::duration_cast<std::chrono::seconds>(midnightUtc.time_since_epoch()).count();
-    } catch (...) {
-        constexpr std::chrono::hours pacificOffset{-8};
-        const auto shifted = nowPoint + pacificOffset;
-        const auto days = std::chrono::floor<std::chrono::days>(shifted);
-        const auto midnightUtc = std::chrono::system_clock::time_point{days} - pacificOffset;
-        return std::chrono::duration_cast<std::chrono::seconds>(midnightUtc.time_since_epoch()).count();
-    }
+    return pacificMidnight(nowPoint, 0);
 }
 
 int QuotaStore::default_cli_cap_for_tier(const QString &tier)
@@ -1840,6 +1824,11 @@ bool QuotaStore::get_setting(const QString &key, QString &value) const
 
 bool QuotaStore::set_setting(const QString &key, const QString &value)
 {
+    return set_settings({{key, value}});
+}
+
+bool QuotaStore::set_settings(const QMap<QString, QString> &values)
+{
     const std::lock_guard<std::mutex> lock(m_mutex);
     ScopedDb scoped(m_connectionName, m_dbPath, m_creatorThreadId, m_initialized);
     if (!scoped.isValid()) {
@@ -1851,7 +1840,23 @@ bool QuotaStore::set_setting(const QString &key, const QString &value)
         "INSERT INTO settings (key, value) VALUES (:key, :value) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
     ));
-    query.bindValue(QStringLiteral(":key"), nonNull(key));
-    query.bindValue(QStringLiteral(":value"), nonNull(value));
-    return query.exec();
+    const bool grouped = values.size() > 1;
+    if (grouped && !scoped.db.transaction()) {
+        return false;
+    }
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        query.bindValue(QStringLiteral(":key"), nonNull(it.key()));
+        query.bindValue(QStringLiteral(":value"), nonNull(it.value()));
+        if (!query.exec()) {
+            if (grouped) {
+                scoped.db.rollback();
+            }
+            return false;
+        }
+    }
+    if (grouped && !scoped.db.commit()) {
+        scoped.db.rollback();
+        return false;
+    }
+    return true;
 }

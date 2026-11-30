@@ -8,6 +8,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QFileDialog>
@@ -15,7 +16,9 @@
 #include <QEvent>
 #include <QDesktopServices>
 #include <QMessageBox>
-#include <QTabWidget>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QStackedWidget>
 #include <QUrl>
 #include <algorithm>
 
@@ -56,384 +59,254 @@ ProfileSettingsDialog::ProfileSettingsDialog(std::shared_ptr<QuotaStore> store, 
     , m_store(std::move(store))
 {
     setWindowTitle(QStringLiteral("Settings"));
-    setMinimumWidth(560);
-    resize(600, 680);
+    setMinimumSize(580, 400);
+    resize(720, 600);
+    setWindowModality(Qt::WindowModal);
     setStyleSheet(QStringLiteral(
-        "QDialog { background-color: #1A1B26; color: #E2E8F0; }"
-        "QScrollArea { background: transparent; border: none; }"
-        "QScrollBar:vertical {"
-        "  width: 6px;"
-        "  background: transparent;"
-        "  margin: 0px;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background: #334155;"
-        "  border-radius: 3px;"
-        "  min-height: 20px;"
-        "}"
-        "QScrollBar::handle:vertical:hover { background: #475569; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-        "QLineEdit, QSpinBox, QComboBox {"
-        "  background-color: #171822;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 4px;"
-        "  padding: 6px;"
-        "  color: #FFFFFF;"
-        "}"
-        "QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1px solid #3B82F6; }"
-        "QComboBox QAbstractItemView {"
-        "  background-color: #171822;"
-        "  color: #FFFFFF;"
-        "  selection-background-color: #2563EB;"
-        "}"
-        "QPushButton {"
-        "  background-color: #2563EB;"
-        "  color: #FFFFFF;"
-        "  border: none;"
-        "  border-radius: 4px;"
-        "  padding: 6px 14px;"
-        "  font-weight: bold;"
-        "}"
-        "QPushButton:hover { background-color: #1D4ED8; }"
-        "QLabel { color: #E2E8F0; }"
+        "QDialog { background: #111827; color: #E2E8F0; }"
+        "QLabel, QCheckBox { color: #E2E8F0; }"
+        "QLabel#SettingsHeading { color: white; font-size: 23px; font-weight: 700; }"
+        "QLabel#SettingsDescription { color: #B1BED0; padding-bottom: 8px; }"
+        "QLabel#SettingsGroup { color: white; font-size: 15px; font-weight: 650; }"
+        "QListWidget#SettingsNavigation { background: #0C1423; color: #CBD5E1;"
+        " border: 1px solid #29364A; border-radius: 9px; padding: 5px; outline: 0; }"
+        "QListWidget#SettingsNavigation::item { padding: 10px; border: 1px solid transparent; border-radius: 6px; }"
+        "QListWidget#SettingsNavigation::item:hover { background: #1E293B; }"
+        "QListWidget#SettingsNavigation::item:selected { background: #214384; color: white; }"
+        "QListWidget#SettingsNavigation::item:focus { border-color: #93C5FD; }"
+        "QScrollArea { background: transparent; border: 0; }"
+        "QScrollArea QWidget#SettingsPage { background: #111827; }"
+        "QFrame#SettingsSection, QFrame#ProfileRowCard { background: #172235;"
+        " border: 1px solid #2C3A50; border-radius: 9px; }"
+        "QComboBox, QSpinBox, QLineEdit { background: #0C1423; color: #F1F5F9;"
+        " min-height: 24px; padding: 3px 8px; border: 1px solid #3C4A60; border-radius: 5px; }"
+        "QComboBox QAbstractItemView { background: #172235; color: #F1F5F9; selection-background-color: #214384; }"
+        "QPushButton { background: #233149; color: #F1F5F9; padding: 6px 12px;"
+        " border: 1px solid #3C4A60; border-radius: 6px; }"
+        "QPushButton:hover { background: #2D405D; }"
+        "QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QCheckBox:focus {"
+        " border: 1px solid #93C5FD; }"
+        "QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled, QCheckBox:disabled { color: #94A3B8; }"
     ));
 
     setupUi();
-    loadProfiles();
+    reloadFromStore();
 }
 
 void ProfileSettingsDialog::setupUi()
 {
-    auto *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(16, 16, 16, 16);
-    mainLayout->setSpacing(12);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(18, 18, 18, 14);
+    outer->setSpacing(14);
 
-    auto *tabs = new QTabWidget(this);
-    tabs->setStyleSheet(QStringLiteral(
-        "QTabWidget::pane { border: 1px solid #334155; border-radius: 5px; }"
-        "QTabBar::tab { background: #212330; color: #CBD5E1; padding: 8px 16px; }"
-        "QTabBar::tab:selected { background: #2563EB; color: white; }"
-    ));
-    auto *generalScroll = new QScrollArea(tabs);
-    generalScroll->setWidgetResizable(true);
-    auto *generalPage = new QWidget(generalScroll);
-    generalPage->setStyleSheet(QStringLiteral("QWidget#GeneralSettings { background: #1A1B26; }"));
-    generalPage->setObjectName(QStringLiteral("GeneralSettings"));
-    auto *generalLayout = new QVBoxLayout(generalPage);
-    generalScroll->setWidget(generalPage);
-    tabs->addTab(generalScroll, QStringLiteral("General"));
-    auto *accountsPage = new QWidget(tabs);
-    auto *accountsLayout = new QVBoxLayout(accountsPage);
-    tabs->addTab(accountsPage, QStringLiteral("Accounts"));
-    mainLayout->addWidget(tabs, 1);
+    auto *body = new QHBoxLayout;
+    body->setSpacing(18);
+    auto *navigation = new QListWidget(this);
+    navigation->setObjectName(QStringLiteral("SettingsNavigation"));
+    navigation->setAccessibleName(QStringLiteral("Settings sections"));
+    navigation->setFixedWidth(143);
+    navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *pages = new QStackedWidget(this);
+    body->addWidget(navigation);
+    body->addWidget(pages, 1);
+    outer->addLayout(body, 1);
+    connect(navigation, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
 
-    auto *bannerFrame = new QFrame(this);
-    bannerFrame->setStyleSheet(QStringLiteral(
-        "QFrame {"
-        "  background-color: #1E293B;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "}"
-    ));
-    auto *bannerLayout = new QHBoxLayout(bannerFrame);
-    bannerLayout->setContentsMargins(10, 8, 10, 8);
-    bannerLayout->setSpacing(8);
+    auto addPage = [&](const QString &name, const QString &description) {
+        auto *scroll = new QScrollArea(pages);
+        scroll->setWidgetResizable(true);
+        auto *page = new QWidget(scroll);
+        page->setObjectName(QStringLiteral("SettingsPage"));
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(2, 0, 9, 6);
+        layout->setSpacing(12);
+        auto *heading = new QLabel(name, page);
+        heading->setObjectName(QStringLiteral("SettingsHeading"));
+        auto *descriptionLabel = new QLabel(description, page);
+        descriptionLabel->setObjectName(QStringLiteral("SettingsDescription"));
+        descriptionLabel->setWordWrap(true);
+        layout->addWidget(heading);
+        layout->addWidget(descriptionLabel);
+        scroll->setWidget(page);
+        pages->addWidget(scroll);
+        navigation->addItem(name);
+        return layout;
+    };
+    auto addSection = [](QVBoxLayout *page, const QString &title) {
+        auto *section = new QFrame(page->parentWidget());
+        section->setObjectName(QStringLiteral("SettingsSection"));
+        auto *layout = new QVBoxLayout(section);
+        layout->setContentsMargins(14, 12, 14, 12);
+        layout->setSpacing(10);
+        auto *heading = new QLabel(title, section);
+        heading->setObjectName(QStringLiteral("SettingsGroup"));
+        layout->addWidget(heading);
+        page->addWidget(section);
+        return layout;
+    };
+    auto addForm = [](QVBoxLayout *section) {
+        auto *form = new QFormLayout;
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setSpacing(9);
+        section->addLayout(form);
+        return form;
+    };
 
-    auto *bannerIcon = new QLabel(QStringLiteral("i"), bannerFrame);
-    bannerIcon->setStyleSheet(QStringLiteral(
-        "QLabel {"
-        "  background-color: #0284C7;"
-        "  color: #FFFFFF;"
-        "  font-weight: bold;"
-        "  font-size: 11px;"
-        "  border-radius: 9px;"
-        "  min-width: 18px;"
-        "  max-width: 18px;"
-        "  min-height: 18px;"
-        "  max-height: 18px;"
-        "  qproperty-alignment: 'AlignCenter';"
-        "}"
-    ));
-
-    auto *bannerLabel = new QLabel(DefaultPaths::helperBannerText(), bannerFrame);
-    bannerLabel->setWordWrap(true);
-    bannerLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; border: none; background: transparent;"));
-
-    bannerLayout->addWidget(bannerIcon, 0, Qt::AlignVCenter);
-    bannerLayout->addWidget(bannerLabel, 1, Qt::AlignVCenter);
-
-    accountsLayout->addWidget(bannerFrame);
-
-    auto *toolbarLayout = new QHBoxLayout();
-    auto *signInBtn = new QPushButton(QStringLiteral("+ Sign In Account"), this);
-    signInBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #10B981;"
-        "  color: #FFFFFF;"
-        "  border: none;"
-        "  border-radius: 4px;"
-        "  padding: 6px 12px;"
-        "  font-weight: bold;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover { background-color: #059669; }"
-    ));
-    connect(signInBtn, &QPushButton::clicked, this, &ProfileSettingsDialog::signInNewAccountRequested);
-
-    auto *addBtn = new QPushButton(QStringLiteral("+ Add Account"), this);
-    addBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #2563EB;"
-        "  color: #FFFFFF;"
-        "  border: none;"
-        "  border-radius: 4px;"
-        "  padding: 6px 12px;"
-        "  font-weight: bold;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover { background-color: #1D4ED8; }"
-    ));
-    connect(addBtn, &QPushButton::clicked, this, [this]() { addAccountRow(nullptr); });
-
-    auto *scanBtn = new QPushButton(QStringLiteral("Scan Folders"), this);
-    scanBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #334155;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #475569;"
-        "  border-radius: 4px;"
-        "  padding: 6px 12px;"
-        "  font-weight: bold;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover { background-color: #475569; }"
-    ));
-    connect(scanBtn, &QPushButton::clicked, this, &ProfileSettingsDialog::scanFolders);
-
-    auto *defaultsAllBtn = new QPushButton(QStringLiteral("Use Defaults"), this);
-    defaultsAllBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #334155;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #475569;"
-        "  border-radius: 4px;"
-        "  padding: 6px 12px;"
-        "  font-weight: bold;"
-        "  font-size: 11px;"
-        "}"
-        "QPushButton:hover { background-color: #475569; }"
-    ));
-    connect(defaultsAllBtn, &QPushButton::clicked, this, &ProfileSettingsDialog::useAllDefaultPaths);
-
-    toolbarLayout->addWidget(signInBtn);
-    toolbarLayout->addWidget(addBtn);
-    toolbarLayout->addWidget(scanBtn);
-    toolbarLayout->addWidget(defaultsAllBtn);
-    toolbarLayout->addStretch();
-
-    accountsLayout->addLayout(toolbarLayout);
-
-    m_scanStatusLabel = new QLabel(this);
-    m_scanStatusLabel->setWordWrap(true);
-    m_scanStatusLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 2px 4px; color: #94A3B8;"));
-    m_scanStatusLabel->hide();
-    accountsLayout->addWidget(m_scanStatusLabel);
-
-    auto *scrollArea = new QScrollArea(this);
-    scrollArea->setFrameShape(QFrame::NoFrame);
-    scrollArea->setWidgetResizable(true);
-    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-
-    m_rowsContainer = new QWidget();
-    m_rowsContainer->setStyleSheet(QStringLiteral("background: transparent;"));
-
-    m_rowsLayout = new QVBoxLayout(m_rowsContainer);
-    m_rowsLayout->setContentsMargins(0, 0, 0, 0);
-    m_rowsLayout->setSpacing(10);
-
-    scrollArea->setWidget(m_rowsContainer);
-    accountsLayout->addWidget(scrollArea, 1);
-
-    auto *quotaTitle = new QLabel(QStringLiteral("Quota and switching"), generalPage);
-    quotaTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 14px;"));
-    generalLayout->addWidget(quotaTitle);
-    m_autoSwitchCodex = new QCheckBox(QStringLiteral("Automatically switch Codex accounts"), generalPage);
-    m_autoSwitchCodex->setStyleSheet(QStringLiteral("color: #E2E8F0;"));
-    generalLayout->addWidget(m_autoSwitchCodex);
-    auto *quotaForm = new QFormLayout;
-    m_switchPercent = new QSpinBox(generalPage);
+    auto *general = addPage(QStringLiteral("General"), QStringLiteral("Choose when to refresh quotas and where to open agents."));
+    auto *quota = addSection(general, QStringLiteral("Quotas and switching"));
+    auto *quotaForm = addForm(quota);
+    m_refreshSeconds = new QSpinBox;
+    m_refreshSeconds->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_refreshSeconds->setRange(QuotaPreferences::minRefreshSeconds, QuotaPreferences::maxRefreshSeconds);
+    m_refreshSeconds->setSingleStep(15);
+    m_refreshSeconds->setSuffix(QStringLiteral(" seconds"));
+    disableScrollWheelUnlessFocused(m_refreshSeconds, this);
+    quotaForm->addRow(QStringLiteral("Background refresh"), m_refreshSeconds);
+    m_autoSwitchCodex = new QCheckBox(QStringLiteral("Automatically switch Codex accounts"));
+    quotaForm->addRow(m_autoSwitchCodex);
+    m_switchPercent = new QSpinBox;
+    m_switchPercent->setButtonSymbols(QAbstractSpinBox::NoButtons);
     m_switchPercent->setRange(0, QuotaPreferences::maxSwitchPercent);
     m_switchPercent->setSuffix(QStringLiteral("%"));
     disableScrollWheelUnlessFocused(m_switchPercent, this);
     connect(m_autoSwitchCodex, &QCheckBox::toggled, m_switchPercent, &QWidget::setEnabled);
     quotaForm->addRow(QStringLiteral("Switch at or below this quota remaining"), m_switchPercent);
-    m_refreshSeconds = new QSpinBox(generalPage);
-    m_refreshSeconds->setRange(QuotaPreferences::minRefreshSeconds, QuotaPreferences::maxRefreshSeconds);
-    m_refreshSeconds->setSingleStep(15);
-    m_refreshSeconds->setSuffix(QStringLiteral(" seconds"));
-    disableScrollWheelUnlessFocused(m_refreshSeconds, this);
-    quotaForm->addRow(QStringLiteral("Background quota refresh"), m_refreshSeconds);
-    m_preferredSurfaceCombo = new QComboBox(generalPage);
+    auto *quotaHint = new QLabel(QStringLiteral("A switch changes the account used by new Codex sessions."));
+    quotaHint->setWordWrap(true);
+    quota->addWidget(quotaHint);
+
+    auto *startup = addSection(general, QStringLiteral("Launch"));
+    auto *launchForm = addForm(startup);
+    m_preferredSurfaceCombo = new QComboBox;
     disableScrollWheelUnlessFocused(m_preferredSurfaceCombo, this);
     for (const auto surface : {AntigravitySurface::App, AntigravitySurface::Ide, AntigravitySurface::VsCode}) {
         m_preferredSurfaceCombo->addItem(IdeLauncher::surfaceDisplayName(surface), IdeLauncher::surfaceToSetting(surface));
     }
-    quotaForm->addRow(QStringLiteral("Default Gemini app"), m_preferredSurfaceCombo);
-    generalLayout->addLayout(quotaForm);
-    auto *quotaHint = new QLabel(QStringLiteral(
-        "Automatic switching uses recent quota readings and changes the account for new Codex sessions."), generalPage);
-    quotaHint->setWordWrap(true);
-    generalLayout->addWidget(quotaHint);
+    launchForm->addRow(QStringLiteral("Default Gemini app"), m_preferredSurfaceCombo);
+    m_startHiddenCheckBox = new QCheckBox(QStringLiteral("Hide the dashboard on launch"));
+    m_startHiddenCheckBox->setToolTip(QStringLiteral("Requires a system tray."));
+    launchForm->addRow(m_startHiddenCheckBox);
+#ifdef Q_OS_WIN
+    m_autostartCheckBox = new QCheckBox(QStringLiteral("Start automatically with Windows"));
+    launchForm->addRow(m_autostartCheckBox);
+#endif
+    general->addStretch();
 
-    auto *appearanceCard = new QFrame(this);
-    appearanceCard->setObjectName(QStringLiteral("AppearanceCard"));
-    appearanceCard->setStyleSheet(QStringLiteral(
-        "QFrame#AppearanceCard {"
-        "  background-color: #212330;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "}"
-        "QFrame#AppearanceCard QLabel {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-    ));
-    auto *appearanceLayout = new QVBoxLayout(appearanceCard);
-    appearanceLayout->setContentsMargins(10, 8, 10, 8);
-    appearanceLayout->setSpacing(6);
-
-    auto *appearanceTitle = new QLabel(QStringLiteral("Floating Window & Theme"), appearanceCard);
-    appearanceTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 12px; color: #FFFFFF;"));
-
-    auto *togglesRow = new QHBoxLayout();
-    togglesRow->setSpacing(12);
-    auto *themeLbl = new QLabel(QStringLiteral("Theme:"), appearanceCard);
-    themeLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 11px;"));
-    m_themeCombo = new QComboBox(appearanceCard);
+    auto *dashboard = addPage(QStringLiteral("Dashboard"), QStringLiteral("Choose what the dashboard shows and where it sits."));
+    auto *appearance = addForm(addSection(dashboard, QStringLiteral("Display")));
+    m_themeCombo = new QComboBox;
     disableScrollWheelUnlessFocused(m_themeCombo, this);
-    m_themeCombo->setMinimumWidth(160);
     for (const auto &theme : WidgetThemes::allThemes()) {
         m_themeCombo->addItem(theme.displayName, theme.id);
     }
-    m_edgeSnapCheckBox = new QCheckBox(QStringLiteral("Snap to screen edges"), appearanceCard);
-    m_edgeSnapCheckBox->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 11px;"));
-    togglesRow->addWidget(themeLbl);
-    togglesRow->addWidget(m_themeCombo);
-    togglesRow->addSpacing(8);
-    togglesRow->addWidget(m_edgeSnapCheckBox);
-    togglesRow->addStretch();
-
-    auto *opacityRow = new QHBoxLayout();
-    opacityRow->setSpacing(8);
-    auto *opacityLbl = new QLabel(QStringLiteral("Unfocused opacity:"), appearanceCard);
-    opacityLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 11px;"));
-    m_unfocusedOpacitySlider = new QSlider(Qt::Horizontal, appearanceCard);
+    appearance->addRow(QStringLiteral("Theme"), m_themeCombo);
+    m_dashboardViewCombo = new QComboBox;
+    disableScrollWheelUnlessFocused(m_dashboardViewCombo, this);
+    m_dashboardViewCombo->addItem(QStringLiteral("Overview"), QStringLiteral("all"));
+    m_dashboardViewCombo->addItem(QStringLiteral("Gemini"), QStringLiteral("gemini"));
+    m_dashboardViewCombo->addItem(QStringLiteral("Codex"), QStringLiteral("codex"));
+    m_dashboardViewCombo->addItem(QStringLiteral("Claude Code"), QStringLiteral("claude"));
+    appearance->addRow(QStringLiteral("Dashboard view"), m_dashboardViewCombo);
+    m_unfocusedOpacitySlider = new QSlider(Qt::Horizontal);
+    m_unfocusedOpacitySlider->setAccessibleName(QStringLiteral("Unfocused opacity"));
     m_unfocusedOpacitySlider->setRange(25, 100);
     m_unfocusedOpacitySlider->setSingleStep(5);
-    m_unfocusedOpacitySlider->setPageStep(10);
-    m_unfocusedOpacitySlider->setValue(55);
-    m_unfocusedOpacityValueLabel = new QLabel(QStringLiteral("55%"), appearanceCard);
-    m_unfocusedOpacityValueLabel->setFixedWidth(36);
-    m_unfocusedOpacityValueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_unfocusedOpacityValueLabel->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 11px; font-weight: 600;"));
-    connect(m_unfocusedOpacitySlider, &QSlider::valueChanged, this, [this](int val) {
-        if (m_unfocusedOpacityValueLabel) {
-            m_unfocusedOpacityValueLabel->setText(QStringLiteral("%1%").arg(val));
-        }
-    });
-    opacityRow->addWidget(opacityLbl);
+    m_unfocusedOpacityValueLabel = new QLabel;
+    m_unfocusedOpacityValueLabel->setMinimumWidth(40);
+    auto *opacityRow = new QHBoxLayout;
     opacityRow->addWidget(m_unfocusedOpacitySlider, 1);
     opacityRow->addWidget(m_unfocusedOpacityValueLabel);
+    connect(m_unfocusedOpacitySlider, &QSlider::valueChanged, this, [this](int value) {
+        m_unfocusedOpacityValueLabel->setText(QStringLiteral("%1%").arg(value));
+    });
+    appearance->addRow(QStringLiteral("Unfocused opacity"), opacityRow);
 
-    appearanceLayout->addWidget(appearanceTitle);
-    appearanceLayout->addLayout(togglesRow);
-    appearanceLayout->addLayout(opacityRow);
-    generalLayout->addWidget(appearanceCard);
+    auto *placement = addForm(addSection(dashboard, QStringLiteral("Window")));
+    m_positionCombo = new QComboBox;
+    disableScrollWheelUnlessFocused(m_positionCombo, this);
+    m_positionCombo->addItem(QStringLiteral("Keep current position"));
+    m_positionCombo->addItem(QStringLiteral("Reset to default"));
+    m_positionCombo->addItem(QStringLiteral("Top left"), static_cast<int>(Qt::TopLeftCorner));
+    m_positionCombo->addItem(QStringLiteral("Top right"), static_cast<int>(Qt::TopRightCorner));
+    m_positionCombo->addItem(QStringLiteral("Bottom left"), static_cast<int>(Qt::BottomLeftCorner));
+    m_positionCombo->addItem(QStringLiteral("Bottom right"), static_cast<int>(Qt::BottomRightCorner));
+    placement->addRow(QStringLiteral("Screen position"), m_positionCombo);
+    m_pinnedCheckBox = new QCheckBox(QStringLiteral("Keep visible when unfocused"));
+    m_compactCheckBox = new QCheckBox(QStringLiteral("Use the compact dashboard"));
+    m_edgeSnapCheckBox = new QCheckBox(QStringLiteral("Snap to screen edges"));
+    placement->addRow(m_pinnedCheckBox);
+    placement->addRow(m_compactCheckBox);
+    placement->addRow(m_edgeSnapCheckBox);
+    dashboard->addStretch();
 
-    auto *remoteSshCard = new QFrame(this);
-    remoteSshCard->setObjectName(QStringLiteral("RemoteSshCard"));
-    remoteSshCard->setStyleSheet(QStringLiteral(
-        "QFrame#RemoteSshCard {"
-        "  background-color: #212330;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 6px;"
-        "}"
-        "QFrame#RemoteSshCard QLabel {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-    ));
-    auto *sshLayout = new QVBoxLayout(remoteSshCard);
-    sshLayout->setContentsMargins(10, 8, 10, 8);
-    sshLayout->setSpacing(6);
+    auto *accounts = addPage(QStringLiteral("Accounts"), QStringLiteral("Manage Gemini and Codex profile details. Claude Code profiles are managed from the Claude Code dashboard."));
+    auto *accountActions = new QGridLayout;
+    auto *signIn = new QPushButton(QStringLiteral("Sign in to Gemini"));
+    auto *codexSignIn = new QPushButton(QStringLiteral("Sign in to Codex"));
+    auto *add = new QPushButton(QStringLiteral("Add manually"));
+    auto *scan = new QPushButton(QStringLiteral("Scan folders"));
+    connect(signIn, &QPushButton::clicked, this, &ProfileSettingsDialog::signInNewAccountRequested);
+    connect(codexSignIn, &QPushButton::clicked, this, &ProfileSettingsDialog::codexSignInRequested);
+    connect(add, &QPushButton::clicked, this, [this]() { addAccountRow(); });
+    connect(scan, &QPushButton::clicked, this, &ProfileSettingsDialog::scanFolders);
+    accountActions->addWidget(signIn, 0, 0);
+    accountActions->addWidget(codexSignIn, 0, 1);
+    accountActions->addWidget(add, 1, 0);
+    accountActions->addWidget(scan, 1, 1);
+    accounts->addLayout(accountActions);
+    m_scanStatusLabel = new QLabel;
+    m_scanStatusLabel->setWordWrap(true);
+    m_scanStatusLabel->hide();
+    accounts->addWidget(m_scanStatusLabel);
+    m_rowsContainer = new QWidget;
+    m_rowsLayout = new QVBoxLayout(m_rowsContainer);
+    m_rowsLayout->setContentsMargins(0, 0, 0, 0);
+    m_rowsLayout->setSpacing(10);
+    accounts->addWidget(m_rowsContainer);
+    auto *defaults = new QPushButton(QStringLiteral("Use default folders for all accounts"));
+    connect(defaults, &QPushButton::clicked, this, &ProfileSettingsDialog::useAllDefaultPaths);
+    accounts->addWidget(defaults, 0, Qt::AlignLeft);
+    accounts->addStretch();
 
-    auto *sshTitle = new QLabel(QStringLiteral("VS Code Remote-SSH"), remoteSshCard);
-    sshTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 12px; color: #FFFFFF;"));
-
-    m_remoteSshAutoCheckBox = new QCheckBox(QStringLiteral("Auto-detect active VS Code Remote-SSH sessions"), remoteSshCard);
-    m_remoteSshAutoCheckBox->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 11px;"));
-
-    auto *sshHostsRow = new QHBoxLayout();
-    sshHostsRow->setSpacing(8);
-    auto *sshHostsLbl = new QLabel(QStringLiteral("Additional SSH hosts:"), remoteSshCard);
-    sshHostsLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 11px;"));
-    m_remoteSshHostsEdit = new QLineEdit(remoteSshCard);
-    m_remoteSshHostsEdit->setPlaceholderText(QStringLiteral("e.g. 192.168.50.2, user@server (uses your SSH keys)"));
-    sshHostsRow->addWidget(sshHostsLbl);
-    sshHostsRow->addWidget(m_remoteSshHostsEdit, 1);
-
-    m_remoteSshStatusLabel = new QLabel(
-        QStringLiteral("Tracks active VS Code Remote-SSH workspaces automatically using your SSH keys."),
-        remoteSshCard
-    );
+    auto *remote = addPage(QStringLiteral("Remote SSH"), QStringLiteral("Connect to supported workspaces using your existing SSH keys."));
+    auto *ssh = addSection(remote, QStringLiteral("VS Code Remote SSH"));
+    auto *sshForm = addForm(ssh);
+    m_remoteSshAutoCheckBox = new QCheckBox(QStringLiteral("Detect active Remote SSH sessions"));
+    sshForm->addRow(m_remoteSshAutoCheckBox);
+    m_remoteSshHostsEdit = new QLineEdit;
+    m_remoteSshHostsEdit->setPlaceholderText(QStringLiteral("user@server, other-host"));
+    sshForm->addRow(QStringLiteral("Additional hosts"), m_remoteSshHostsEdit);
+    m_remoteSshStatusLabel = new QLabel;
     m_remoteSshStatusLabel->setWordWrap(true);
-    m_remoteSshStatusLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px;"));
+    ssh->addWidget(m_remoteSshStatusLabel);
+    remote->addStretch();
 
-    sshLayout->addWidget(sshTitle);
-    sshLayout->addWidget(m_remoteSshAutoCheckBox);
-    sshLayout->addLayout(sshHostsRow);
-    sshLayout->addWidget(m_remoteSshStatusLabel);
-    generalLayout->addWidget(remoteSshCard);
-
-    m_autostartCheckBox = new QCheckBox(QStringLiteral("Start automatically with Windows"), this);
-    m_autostartCheckBox->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 12px; margin-top: 4px;"));
-    generalLayout->addWidget(m_autostartCheckBox);
-#ifndef Q_OS_WIN
-    m_autostartCheckBox->hide();
-#endif
-
-    auto *projectLinks = new QHBoxLayout;
+    auto *about = addPage(QStringLiteral("About"), QStringLiteral("Universal Agent Switcher %1").arg(QStringLiteral(UNIVERSAL_AGENT_VERSION)));
+    auto *project = addSection(about, QStringLiteral("Project"));
     const QString repository = QStringLiteral(UNIVERSAL_AGENT_REPOSITORY);
-    const auto addLink = [&](const QString &text, const QString &path) {
-        auto *button = new QPushButton(text, generalPage);
-        connect(button, &QPushButton::clicked, this, [url = QUrl(repository + path)]() {
-            QDesktopServices::openUrl(url);
-        });
-        projectLinks->addWidget(button);
-    };
-    addLink(QStringLiteral("GitHub repository"), QString());
-    addLink(QStringLiteral("Star on GitHub"), QStringLiteral("/stargazers"));
-    addLink(QStringLiteral("Report an issue"), QStringLiteral("/issues/new"));
-    projectLinks->addStretch();
-    projectLinks->addWidget(new QLabel(QStringLiteral(UNIVERSAL_AGENT_VERSION), generalPage));
-    generalLayout->addLayout(projectLinks);
-    generalLayout->addStretch();
+    for (const auto &[name, path] : {
+            std::pair{QStringLiteral("GitHub repository"), QString()},
+            std::pair{QStringLiteral("Star on GitHub"), QStringLiteral("/stargazers")},
+            std::pair{QStringLiteral("Report an issue"), QStringLiteral("/issues/new")},
+            std::pair{QStringLiteral("MIT license"), QStringLiteral("/blob/main/LICENSE")}}) {
+        auto *link = new QPushButton(name);
+        connect(link, &QPushButton::clicked, this, [url = QUrl(repository + path)]() { QDesktopServices::openUrl(url); });
+        project->addWidget(link, 0, Qt::AlignLeft);
+    }
+    about->addStretch();
 
-    auto *buttonLayout = new QHBoxLayout();
-    buttonLayout->addStretch();
-
-    auto *cancelBtn = new QPushButton(QStringLiteral("Cancel"), this);
-    cancelBtn->setStyleSheet(QStringLiteral("background-color: #334155;"));
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-
-    auto *saveBtn = new QPushButton(QStringLiteral("Save Changes"), this);
-    connect(saveBtn, &QPushButton::clicked, this, &ProfileSettingsDialog::saveAndClose);
-
-    buttonLayout->addWidget(cancelBtn);
-    buttonLayout->addWidget(saveBtn);
-
-    mainLayout->addLayout(buttonLayout);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+    auto *save = buttons->button(QDialogButtonBox::Save);
+    save->setStyleSheet(QStringLiteral(
+        "QPushButton { background: #2563EB; border-color: #60A5FA; font-weight: 650; }"
+        "QPushButton:hover { background: #1D4ED8; }"
+    ));
+    save->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, this, &ProfileSettingsDialog::saveAndClose);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    outer->addWidget(buttons);
+    navigation->setCurrentRow(0);
 }
 
 void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
@@ -612,6 +485,13 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
     cardLayout->addLayout(formLayout);
 
     ProfileRowItem *rawItem = item.get();
+    const auto markEdited = [rawItem]() { rawItem->edited = true; };
+    for (auto *edit : {item->labelEdit, item->emailEdit, item->agDirEdit, item->cliHomeEdit}) {
+        connect(edit, &QLineEdit::textChanged, rowCard, markEdited);
+    }
+    connect(item->providerCombo, &QComboBox::currentIndexChanged, rowCard, markEdited);
+    connect(item->tierCombo, &QComboBox::currentIndexChanged, rowCard, markEdited);
+    connect(item->capSpinBox, &QSpinBox::valueChanged, rowCard, markEdited);
     connect(removeBtn, &QPushButton::clicked, this, [this, rawItem]() { removeRow(rawItem); });
 
     m_rows.push_back(std::move(item));
@@ -759,6 +639,7 @@ QString ProfileSettingsDialog::scanStatusText() const
 void ProfileSettingsDialog::reloadFromStore()
 {
     loadProfiles();
+    loadPreferences();
 }
 
 void ProfileSettingsDialog::setRemoteSshStatusSummary(const QString &text, bool isWarning, bool isSuccess)
@@ -873,7 +754,13 @@ void ProfileSettingsDialog::loadProfiles()
     for (const auto &snap : snapshots) {
         addAccountRow(&snap);
     }
+}
 
+void ProfileSettingsDialog::loadPreferences()
+{
+    if (!m_store) {
+        return;
+    }
     const auto preferences = QuotaPreferences::load(*m_store);
     m_autoSwitchCodex->setChecked(preferences.autoSwitchCodex);
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
@@ -883,6 +770,15 @@ void ProfileSettingsDialog::loadProfiles()
     m_store->get_setting(QStringLiteral("preferred_surface"), preferredSurface);
     const auto surface = IdeLauncher::surfaceFromSetting(preferredSurface, IdeLauncher::defaultPreferredSurface());
     m_preferredSurfaceCombo->setCurrentIndex(m_preferredSurfaceCombo->findData(IdeLauncher::surfaceToSetting(surface)));
+
+    QString value;
+    m_pinnedCheckBox->setChecked(!m_store->get_setting(QStringLiteral("widget_pinned"), value) || value == QStringLiteral("1"));
+    m_compactCheckBox->setChecked(m_store->get_setting(QStringLiteral("widget_collapsed"), value) && value == QStringLiteral("1"));
+    m_startHiddenCheckBox->setChecked(m_store->get_setting(QStringLiteral("widget_start_hidden"), value) && value == QStringLiteral("1"));
+    const int view = m_store->get_setting(QStringLiteral("widget_provider_filter"), value)
+        ? m_dashboardViewCombo->findData(value.trimmed().toLower()) : -1;
+    m_dashboardViewCombo->setCurrentIndex(std::max(0, view));
+    m_positionCombo->setCurrentIndex(0);
 
     if (m_themeCombo) {
         QString themeVal;
@@ -931,50 +827,36 @@ void ProfileSettingsDialog::loadProfiles()
 
 void ProfileSettingsDialog::saveAndClose()
 {
-    if (m_store && (!QuotaPreferences{m_autoSwitchCodex->isChecked(), m_switchPercent->value(),
-                                      m_refreshSeconds->value()}.save(*m_store) ||
-                    !m_store->set_setting(QStringLiteral("preferred_surface"),
-                                          m_preferredSurfaceCombo->currentData().toString()))) {
-        QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not save your settings."));
+    const bool wasAutoStart = m_autostartCheckBox && AutostartManager::is_enabled();
+    const bool changeAutoStart = m_autostartCheckBox && m_autostartCheckBox->isChecked() != wasAutoStart;
+    if (changeAutoStart && !AutostartManager::set_enabled(m_autostartCheckBox->isChecked())) {
+        QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not update Windows startup."));
         return;
-    }
-    if (m_autostartCheckBox && m_autostartCheckBox->isChecked() != AutostartManager::is_enabled()) {
-        if (!AutostartManager::set_enabled(m_autostartCheckBox->isChecked())) {
-            QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not update Windows startup."));
-            return;
-        }
     }
 
     if (m_store) {
-        if (m_themeCombo) {
-            m_store->set_setting(
-                QStringLiteral("widget_theme"),
-                selectedThemeId()
-            );
-        }
-        if (m_edgeSnapCheckBox) {
-            m_store->set_setting(
-                QStringLiteral("widget_edge_snap"),
-                m_edgeSnapCheckBox->isChecked() ? QStringLiteral("1") : QStringLiteral("0")
-            );
-        }
-        if (m_unfocusedOpacitySlider) {
-            m_store->set_setting(
-                QStringLiteral("widget_unfocused_opacity"),
-                QString::number(std::clamp(m_unfocusedOpacitySlider->value(), 25, 100))
-            );
-        }
-        if (m_remoteSshAutoCheckBox) {
-            m_store->set_setting(
-                QStringLiteral("remote_ssh_auto_detect"),
-                m_remoteSshAutoCheckBox->isChecked() ? QStringLiteral("1") : QStringLiteral("0")
-            );
-        }
-        if (m_remoteSshHostsEdit) {
-            m_store->set_setting(
-                QStringLiteral("remote_ssh_hosts"),
-                m_remoteSshHostsEdit->text().trimmed()
-            );
+        const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(), m_refreshSeconds->value()};
+        const auto flag = [](const QCheckBox *checkbox) {
+            return checkbox->isChecked() ? QStringLiteral("1") : QStringLiteral("0");
+        };
+        if (!m_store->set_settings({
+                {QStringLiteral("quota_preferences"), quota.serialized()},
+                {QStringLiteral("preferred_surface"), m_preferredSurfaceCombo->currentData().toString()},
+                {QStringLiteral("widget_pinned"), flag(m_pinnedCheckBox)},
+                {QStringLiteral("widget_collapsed"), flag(m_compactCheckBox)},
+                {QStringLiteral("widget_start_hidden"), flag(m_startHiddenCheckBox)},
+                {QStringLiteral("widget_provider_filter"), m_dashboardViewCombo->currentData().toString()},
+                {QStringLiteral("widget_theme"), selectedThemeId()},
+                {QStringLiteral("widget_edge_snap"), flag(m_edgeSnapCheckBox)},
+                {QStringLiteral("widget_unfocused_opacity"), QString::number(m_unfocusedOpacitySlider->value())},
+                {QStringLiteral("remote_ssh_auto_detect"), flag(m_remoteSshAutoCheckBox)},
+                {QStringLiteral("remote_ssh_hosts"), m_remoteSshHostsEdit->text().trimmed()}
+            })) {
+            if (changeAutoStart) {
+                AutostartManager::set_enabled(wasAutoStart);
+            }
+            QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not save your settings."));
+            return;
         }
 
         for (const auto &deleted : m_deletedProfiles) {
@@ -990,6 +872,9 @@ void ProfileSettingsDialog::saveAndClose()
 
         for (size_t i = 0; i < m_rows.size(); ++i) {
             const auto &row = m_rows[i];
+            if (!row->originalEmail.isEmpty() && !row->edited) {
+                continue;
+            }
             const QString enteredEmail = row->emailEdit->text().trimmed();
             const QString label = row->labelEdit->text().trimmed();
             const QString agDir = row->agDirEdit->text().trimmed();
@@ -1045,6 +930,11 @@ void ProfileSettingsDialog::saveAndClose()
     }
 
     emit profilesUpdated();
+    if (m_positionCombo->currentIndex() == 1) {
+        emit resetDashboardPositionRequested();
+    } else if (m_positionCombo->currentData().isValid()) {
+        emit dashboardPositionRequested(static_cast<Qt::Corner>(m_positionCombo->currentData().toInt()));
+    }
     accept();
 }
 

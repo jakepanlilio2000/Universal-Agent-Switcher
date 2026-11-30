@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QMap>
 #include <QSqlDatabase>
 #include <QThread>
 #include <vector>
@@ -205,6 +206,7 @@ public:
 
     bool get_setting(const QString &key, QString &value) const;
     bool set_setting(const QString &key, const QString &value);
+    bool set_settings(const QMap<QString, QString> &values);
 
 private:
     bool createTablesIfMissing();

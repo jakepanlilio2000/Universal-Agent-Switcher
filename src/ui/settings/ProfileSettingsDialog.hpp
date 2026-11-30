@@ -35,6 +35,7 @@ struct ProfileRowItem {
     QString detectedTier;
     int64_t lastSyncedEpoch{0};
     QString syncError;
+    bool edited{false};
 };
 
 class ProfileSettingsDialog : public QDialog {
@@ -65,6 +66,9 @@ public:
 signals:
     void profilesUpdated();
     void signInNewAccountRequested();
+    void codexSignInRequested();
+    void dashboardPositionRequested(Qt::Corner corner);
+    void resetDashboardPositionRequested();
 
 public slots:
     void addAccountRow(const ProfileSnapshot *snapshot = nullptr);
@@ -79,6 +83,7 @@ public slots:
 private:
     void setupUi();
     void loadProfiles();
+    void loadPreferences();
 
     std::shared_ptr<QuotaStore> m_store;
     QVBoxLayout *m_rowsLayout{nullptr};
@@ -96,6 +101,11 @@ private:
     QSpinBox *m_switchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};
     QComboBox *m_preferredSurfaceCombo{nullptr};
+    QComboBox *m_dashboardViewCombo{nullptr};
+    QComboBox *m_positionCombo{nullptr};
+    QCheckBox *m_pinnedCheckBox{nullptr};
+    QCheckBox *m_compactCheckBox{nullptr};
+    QCheckBox *m_startHiddenCheckBox{nullptr};
     std::vector<std::unique_ptr<ProfileRowItem>> m_rows;
     struct DeletedProfileEntry {
         QString key;
