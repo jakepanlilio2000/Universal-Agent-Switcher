@@ -909,6 +909,7 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
         args->flags |= CREATE_NEW_CONSOLE;
         args->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
     });
+    return process.startDetached();
 #elif defined(Q_OS_MACOS)
     process.setProgram(QStringLiteral("/usr/bin/osascript"));
     process.setArguments(QStringList{
@@ -916,18 +917,35 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
         QStringLiteral("on run argv\nset commandLine to \"cd \" & quoted form of (item 1 of argv) & \" && /usr/bin/env\"\nrepeat with arg in items 2 thru -1 of argv\nset commandLine to commandLine & \" \" & quoted form of (contents of arg)\nend repeat\ntell application \"Terminal\"\ndo script commandLine\nactivate\nend tell\nend run"),
         QStringLiteral("--"), QDir::homePath(), homeVariable + QLatin1Char('=') + homeDir, executable
     } + arguments);
+    return process.startDetached();
 #else
-    QString terminal = QStandardPaths::findExecutable(QStringLiteral("x-terminal-emulator"));
-    if (terminal.isEmpty()) {
-        terminal = QStandardPaths::findExecutable(QStringLiteral("xterm"));
-    }
-    if (terminal.isEmpty()) {
+    const QString envExecutable = QStandardPaths::findExecutable(QStringLiteral("env"));
+    if (envExecutable.isEmpty()) {
         return false;
     }
-    process.setProgram(terminal);
-    process.setArguments(QStringList{QStringLiteral("-e"), executable} + arguments);
+    // Terminals backed by an existing process need the profile environment in the command.
+    const QStringList command = QStringList{envExecutable, homeVariable + QLatin1Char('=') + homeDir, executable}
+        + arguments;
+    struct Terminal {
+        const char *name;
+        const char *execFlag;
+    };
+    constexpr Terminal terminals[] = {
+        {"xdg-terminal-exec", "--"}, {"x-terminal-emulator", "-e"}, {"gnome-terminal", "--"},
+        {"ptyxis", "--"}, {"konsole", "-e"}, {"xfce4-terminal", "-x"}, {"mate-terminal", "-x"}, {"xterm", "-e"},
+    };
+    for (const auto &terminal : terminals) {
+        const QString terminalExecutable = QStandardPaths::findExecutable(QString::fromLatin1(terminal.name));
+        if (!terminalExecutable.isEmpty()) {
+            process.setProgram(terminalExecutable);
+            process.setArguments(QStringList{QString::fromLatin1(terminal.execFlag)} + command);
+            if (process.startDetached()) {
+                return true;
+            }
+        }
+    }
+    return false;
 #endif
-    return process.startDetached();
 }
 
 QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()

@@ -36,6 +36,8 @@ while IFS="$(printf '\t')" read -r commit version; do
         plugins="$(rpm --eval '%{_libdir}')/qt6/plugins"
         mkdir -p "$bundle/lib" "$bundle/licenses" "$bundle/plugins"
         for plugin in platforms/libqxcb.so platforms/libqwayland.so platforms/libqoffscreen.so \
+                      wayland-shell-integration/libxdg-shell.so \
+                      wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
                       sqldrivers/libqsqlite.so tls/libqopensslbackend.so; do
             mkdir -p "$bundle/plugins/$(dirname "$plugin")"
             cp "$plugins/$plugin" "$bundle/plugins/$plugin"

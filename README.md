@@ -43,13 +43,17 @@ Pick the asset that matches your system from the [beta releases](https://github.
 
 ### Linux compatibility
 
-The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. Use the musl archive on Alpine and install these packages as root.
+The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. On a minimal installation, you may also need the system packages for XCB cursor support, Kerberos GSSAPI, 16-bit PCRE2, and SQLite.
+
+Use the musl archive on Alpine and install these packages as root.
 
 ~~~sh
 apk add qt6-qtbase-x11 qt6-qtbase-sqlite
 ~~~
 
-Choose the x64 asset for `x86_64` and the ARM64 asset for `aarch64`. The dashboard supports X11 and Wayland. Tray visibility depends on the desktop shell's system tray or StatusNotifierItem support. For another CPU, older runtime, or custom Linux system, [build against your distribution's Qt](#build-from-source).
+Choose the x64 asset for `x86_64` and the ARM64 asset for `aarch64`. The dashboard supports X11 and Wayland. Tray visibility depends on the desktop shell's system tray or StatusNotifierItem support. CLI launches use the configured XDG terminal where available, with fallbacks for common Linux desktop environments.
+
+For another CPU, older runtime, or custom Linux system, [build against your distribution's Qt](#build-from-source).
 
 ## Getting started
 

@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QCursor>
 #include <QProcess>
 #include <QScrollArea>
@@ -1460,7 +1461,13 @@ void TrayMonitorWindow::launchBestCli()
 
     QProcess::startDetached(QStringLiteral("cmd.exe"), QStringList() << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("Gemini CLI") << QStringLiteral("cmd.exe") << QStringLiteral("/k") << cmdText);
 #else
-    QProcess::startDetached(QStringLiteral("x-terminal-emulator"), QStringList());
+    const QString cli = QStandardPaths::findExecutable(QStringLiteral("gemini"));
+    if (!IdeLauncher::launchAgentTerminal(cli, {}, QStringLiteral("GEMINI_CLI_HOME"), optimal->geminiCliHome)) {
+        showWidget();
+        showActivityBanner(cli.isEmpty() ? QStringLiteral("Gemini CLI was not found on PATH.")
+                                        : QStringLiteral("Could not open Gemini CLI in a terminal."),
+                           QStringLiteral("warning"), 5000);
+    }
 #endif
 }
 
