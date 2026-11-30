@@ -78,6 +78,10 @@ jobs:
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.2'
+      - name: Keep only the SQLite driver on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: find "$QT_ROOT_DIR/plugins/sqldrivers" -maxdepth 1 -type f -name 'libqsql*.dylib' ! -name libqsqlite.dylib -delete
       - name: Build and package
         shell: pwsh
         env:
@@ -116,8 +120,12 @@ jobs:
               if ($IsMacOS) {
                 $desktop = "$bundle/UniversalAgentSwitcher.app/Contents/MacOS/UniversalAgentSwitcher"
                 $cli = "$bundle/UniversalAgentSwitcher.app/Contents/MacOS/gemini-pool"
-                lipo -verify_arch arm64 x86_64 $desktop
-                lipo -verify_arch arm64 x86_64 $cli
+                foreach ($binary in @($desktop, $cli)) {
+                  $architectures = (lipo -archs $binary) -split '\s+'
+                  if ('arm64' -notin $architectures -or 'x86_64' -notin $architectures) {
+                    throw "$binary is missing an arm64 or x86_64 slice."
+                  }
+                }
               } else {
                 $desktop = "$bundle/bin/UniversalAgentSwitcher"
                 $cli = "$bundle/bin/gemini-pool"
