@@ -1,0 +1,41 @@
+#pragma once
+
+#include "core/QuotaStore.hpp"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <algorithm>
+
+struct QuotaPreferences {
+    static constexpr int minRefreshSeconds = 30;
+    static constexpr int maxRefreshSeconds = 3600;
+    static constexpr int maxSwitchPercent = 99;
+
+    bool autoSwitchCodex{false};
+    int switchPercent{10};
+    int refreshSeconds{minRefreshSeconds};
+
+    static QuotaPreferences load(const QuotaStore &store)
+    {
+        QString raw;
+        store.get_setting(QStringLiteral("quota_preferences"), raw);
+        const auto settings = QJsonDocument::fromJson(raw.toUtf8()).object();
+        return {
+            settings.value(QStringLiteral("autoSwitchCodex")).toBool(),
+            std::clamp(settings.value(QStringLiteral("switchPercent")).toInt(10), 0, maxSwitchPercent),
+            std::clamp(settings.value(QStringLiteral("refreshSeconds")).toInt(minRefreshSeconds),
+                       minRefreshSeconds, maxRefreshSeconds)
+        };
+    }
+
+    bool save(QuotaStore &store) const
+    {
+        const QJsonObject settings{
+            {QStringLiteral("autoSwitchCodex"), autoSwitchCodex},
+            {QStringLiteral("switchPercent"), switchPercent},
+            {QStringLiteral("refreshSeconds"), refreshSeconds}
+        };
+        return store.set_setting(QStringLiteral("quota_preferences"),
+            QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+    }
+};

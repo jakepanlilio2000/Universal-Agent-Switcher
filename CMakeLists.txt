@@ -1,0 +1,130 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(UniversalAgentSwitcher
+    VERSION 0.1.0
+    DESCRIPTION "Desktop account switcher and quota monitor"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(UNIVERSAL_AGENT_VERSION "0.1.0-beta1" CACHE STRING "Version displayed by the desktop app")
+set(UNIVERSAL_AGENT_REPOSITORY "https://github.com/jakepanlilio2000/Universal-Agent-Switcher" CACHE STRING "Project repository URL")
+
+if(WIN32 AND EXISTS "C:/Qt/6.8.2/msvc2022_64")
+    list(PREPEND CMAKE_PREFIX_PATH "C:/Qt/6.8.2/msvc2022_64")
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS
+    Core
+    Widgets
+    Sql
+    Network
+)
+
+qt_standard_project_setup()
+
+add_library(gemini_core STATIC
+    src/core/QuotaStore.hpp
+    src/core/QuotaStore.cpp
+    src/core/QuotaPreferences.hpp
+    src/core/timezone_reset.h
+    src/core/timezone_reset.cpp
+    src/core/AutostartManager.hpp
+    src/core/AutostartManager.cpp
+    src/core/DefaultPaths.hpp
+    src/core/DefaultPaths.cpp
+    src/core/IdeLauncher.hpp
+    src/core/IdeLauncher.cpp
+)
+
+target_include_directories(gemini_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(gemini_core PUBLIC
+    Qt6::Core
+    Qt6::Sql
+)
+
+if(WIN32)
+    target_link_libraries(gemini_core PUBLIC user32)
+endif()
+
+add_library(gemini_collectors STATIC
+    src/collectors/gemini/AntigravityPoller.hpp
+    src/collectors/gemini/AntigravityPoller.cpp
+    src/collectors/gemini/CliTelemetryServer.hpp
+    src/collectors/gemini/CliTelemetryServer.cpp
+    src/collectors/codex/CodexUsageClient.hpp
+    src/collectors/codex/CodexUsageClient.cpp
+    src/collectors/gemini/OAuthCredentialReader.hpp
+    src/collectors/gemini/OAuthCredentialReader.cpp
+)
+
+target_include_directories(gemini_collectors PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(gemini_collectors PUBLIC
+    gemini_core
+    Qt6::Network
+)
+
+if(WIN32)
+    target_link_libraries(gemini_collectors PUBLIC
+        iphlpapi
+        ws2_32
+        crypt32
+        bcrypt
+    )
+endif()
+
+qt_add_executable(UniversalAgentSwitcher
+    src/app/main.cpp
+    src/ui/accounts/ClaudeAccountsWidget.hpp
+    src/ui/accounts/ClaudeAccountsWidget.cpp
+    src/ui/dashboard/ProfileCardWidget.hpp
+    src/ui/dashboard/ProfileCardWidget.cpp
+    src/ui/settings/ProfileSettingsDialog.hpp
+    src/ui/settings/ProfileSettingsDialog.cpp
+    src/ui/dashboard/TrayMonitorWindow.hpp
+    src/ui/dashboard/TrayMonitorWindow.cpp
+    assets/app_icon.rc
+    assets/resources.qrc
+)
+
+set_target_properties(UniversalAgentSwitcher PROPERTIES
+    WIN32_EXECUTABLE ON
+)
+
+target_include_directories(UniversalAgentSwitcher PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_compile_definitions(UniversalAgentSwitcher PRIVATE
+    UNIVERSAL_AGENT_VERSION="${UNIVERSAL_AGENT_VERSION}"
+    UNIVERSAL_AGENT_REPOSITORY="${UNIVERSAL_AGENT_REPOSITORY}"
+)
+
+target_link_libraries(UniversalAgentSwitcher PRIVATE
+    gemini_core
+    gemini_collectors
+    Qt6::Widgets
+)
+
+qt_add_executable(gemini-pool
+    src/cli/gemini_pool.cpp
+)
+
+target_include_directories(gemini-pool PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(gemini-pool PRIVATE
+    gemini_core
+    gemini_collectors
+    Qt6::Network
+)

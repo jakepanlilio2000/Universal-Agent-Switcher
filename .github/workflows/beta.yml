@@ -1,0 +1,95 @@
+name: Windows beta
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-beta-release
+  queue: max
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find unpublished beta versions
+        id: plan
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ignored = '^(\.github/workflows|docs?|documentation)/|(^|/)(readme|changelog|license|notice|authors)(\.[^/]*)?$|\.(md|markdown|rst|adoc|asciidoc)$'
+          $pending = [System.Collections.Generic.List[object]]::new()
+          $number = 0
+          $tags = @(git tag --list 'v0.1.0-beta*')
+          foreach ($commit in (git rev-list --first-parent --reverse HEAD)) {
+            $paths = @(git diff-tree --root --first-parent -m --no-commit-id --name-only --no-renames -r $commit)
+            if (-not ($paths -notmatch $ignored)) { continue }
+            $number++
+            $version = "0.1.0-beta$number"
+            $tag = "v$version"
+            if ($tag -in $tags) {
+              if ((git rev-list -n 1 $tag) -ne $commit) {
+                throw "$tag already points to a different commit."
+              }
+              $published = gh release view $tag --json tagName --jq .tagName 2>$null
+              if ($LASTEXITCODE -eq 0 -and $published -eq $tag) { continue }
+            }
+            $pending.Add(@{ commit = $commit; version = $version; tag = $tag })
+          }
+          ConvertTo-Json -InputObject $pending.ToArray() | Set-Content "$env:RUNNER_TEMP/betas.json"
+          "pending=$($pending.Count -gt 0)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Install Qt
+        if: steps.plan.outputs.pending == 'true'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.2'
+          arch: win64_msvc2022_64
+
+      - name: Build Windows packages
+        if: steps.plan.outputs.pending == 'true'
+        shell: pwsh
+        run: |
+          $betas = Get-Content "$env:RUNNER_TEMP/betas.json" -Raw | ConvertFrom-Json
+          foreach ($beta in $betas) {
+            git checkout --detach $beta.commit
+            if ($LASTEXITCODE) { throw "Could not check out $($beta.commit)." }
+            $build = "$env:RUNNER_TEMP/build-$($beta.version)"
+            $bundle = "$env:RUNNER_TEMP/package-$($beta.version)"
+            cmake -S . -B $build -G "Visual Studio 17 2022" -A x64 "-DUNIVERSAL_AGENT_VERSION=$($beta.version)" "-DUNIVERSAL_AGENT_REPOSITORY=https://github.com/$env:GITHUB_REPOSITORY"
+            if ($LASTEXITCODE) { throw "Configure failed for $($beta.version)." }
+            cmake --build $build --config Release --parallel 2
+            if ($LASTEXITCODE) { throw "Build failed for $($beta.version)." }
+            New-Item -ItemType Directory $bundle -Force | Out-Null
+            Copy-Item "$build/Release/UniversalAgentSwitcher.exe","$build/Release/gemini-pool.exe" -Destination $bundle
+            windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --exclude-plugins qsqlodbc,qsqlpsql,qsqlmimer "$bundle/UniversalAgentSwitcher.exe"
+            if ($LASTEXITCODE) { throw "Qt packaging failed for $($beta.version)." }
+            Copy-Item -LiteralPath 'docs/third-party' -Destination "$bundle/licenses" -Recurse
+            Compress-Archive -Path "$bundle/*" -DestinationPath "$env:RUNNER_TEMP/Universal-Agent-Switcher-$($beta.version)-windows-x64.zip" -Force
+          }
+
+      - name: Publish prereleases
+        if: steps.plan.outputs.pending == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $betas = Get-Content "$env:RUNNER_TEMP/betas.json" -Raw | ConvertFrom-Json
+          foreach ($beta in $betas) {
+            $archive = "$env:RUNNER_TEMP/Universal-Agent-Switcher-$($beta.version)-windows-x64.zip"
+            gh release create $beta.tag $archive --repo $env:GITHUB_REPOSITORY --target $beta.commit --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
+            if ($LASTEXITCODE) { throw "Publish failed for $($beta.version)." }
+          }

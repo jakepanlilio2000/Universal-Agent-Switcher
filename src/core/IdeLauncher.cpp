@@ -1,0 +1,1025 @@
+#include "core/IdeLauncher.hpp"
+#include "core/DefaultPaths.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QSet>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#include <winternl.h>
+
+typedef NTSTATUS(NTAPI *pfnNtQueryInformationProcess)(
+    HANDLE ProcessHandle,
+    ULONG ProcessInformationClass,
+    PVOID ProcessInformation,
+    ULONG ProcessInformationLength,
+    PULONG ReturnLength
+);
+
+namespace {
+
+struct WindowSearchContext {
+    const QSet<uint32_t> *targetPids{nullptr};
+    HWND foundHwnd{nullptr};
+    DWORD foundPid{0};
+};
+
+BOOL CALLBACK enumWindowsForProfileProc(HWND hwnd, LPARAM lParam)
+{
+    auto *ctx = reinterpret_cast<WindowSearchContext *>(lParam);
+    if (!ctx || !ctx->targetPids) {
+        return TRUE;
+    }
+    if (!IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) {
+        return TRUE;
+    }
+    if (GetWindowTextLengthW(hwnd) <= 0) {
+        return TRUE;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (ctx->targetPids->contains(static_cast<uint32_t>(pid))) {
+        ctx->foundHwnd = hwnd;
+        ctx->foundPid = pid;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool focusWindowForPidSet(const QSet<uint32_t> &targetPids)
+{
+    if (targetPids.isEmpty()) {
+        return false;
+    }
+
+    WindowSearchContext ctx;
+    ctx.targetPids = &targetPids;
+    EnumWindows(enumWindowsForProfileProc, reinterpret_cast<LPARAM>(&ctx));
+
+    if (!ctx.foundHwnd) {
+        return false;
+    }
+
+    if (IsIconic(ctx.foundHwnd)) {
+        ShowWindow(ctx.foundHwnd, SW_RESTORE);
+    }
+    AllowSetForegroundWindow(ctx.foundPid);
+    BringWindowToTop(ctx.foundHwnd);
+    SetForegroundWindow(ctx.foundHwnd);
+    return true;
+}
+
+}
+#endif
+
+QString IdeLauncher::surfaceToSetting(AntigravitySurface surface)
+{
+    switch (surface) {
+    case AntigravitySurface::App:
+        return QStringLiteral("app");
+    case AntigravitySurface::VsCode:
+        return QStringLiteral("vscode");
+    case AntigravitySurface::Ide:
+    default:
+        return QStringLiteral("ide");
+    }
+}
+
+AntigravitySurface IdeLauncher::surfaceFromSetting(const QString &value, AntigravitySurface fallback)
+{
+    const QString norm = value.trimmed().toLower();
+    if (norm == QStringLiteral("app")) {
+        return AntigravitySurface::App;
+    }
+    if (norm == QStringLiteral("ide")) {
+        return AntigravitySurface::Ide;
+    }
+    if (norm == QStringLiteral("vscode") ||
+        norm == QStringLiteral("vs_code") ||
+        norm == QStringLiteral("vs-code") ||
+        norm == QStringLiteral("code")) {
+        return AntigravitySurface::VsCode;
+    }
+    return fallback;
+}
+
+AntigravitySurface IdeLauncher::defaultPreferredSurface()
+{
+    if (!findAntigravityAppExecutable().isEmpty()) {
+        return AntigravitySurface::App;
+    }
+    if (!findAntigravityIdeExecutable().isEmpty()) {
+        return AntigravitySurface::Ide;
+    }
+    if (!findVsCodeExecutable().isEmpty()) {
+        return AntigravitySurface::VsCode;
+    }
+    return AntigravitySurface::Ide;
+}
+
+QString IdeLauncher::surfaceDisplayName(AntigravitySurface surface)
+{
+    switch (surface) {
+    case AntigravitySurface::App:
+        return QStringLiteral("Antigravity App");
+    case AntigravitySurface::VsCode:
+        return QStringLiteral("VS Code");
+    case AntigravitySurface::Ide:
+    default:
+        return QStringLiteral("Antigravity IDE");
+    }
+}
+
+QString IdeLauncher::surfaceShortName(AntigravitySurface surface)
+{
+    switch (surface) {
+    case AntigravitySurface::App:
+        return QStringLiteral("App");
+    case AntigravitySurface::VsCode:
+        return QStringLiteral("VS Code");
+    case AntigravitySurface::Ide:
+    default:
+        return QStringLiteral("IDE");
+    }
+}
+
+std::optional<AntigravitySurface> IdeLauncher::classifyProcessExeName(const QString &exeName)
+{
+    QString normalized = exeName.trimmed();
+    normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QString base = QFileInfo(normalized).fileName().trimmed().toLower();
+    if (base.isEmpty()) {
+        return std::nullopt;
+    }
+    if (base.contains(QStringLiteral("antigravity ide")) ||
+        base.contains(QStringLiteral("antigravity-ide"))) {
+        return AntigravitySurface::Ide;
+    }
+    if (base == QStringLiteral("antigravity.exe") ||
+        base == QStringLiteral("antigravity")) {
+        return AntigravitySurface::App;
+    }
+    if (base == QStringLiteral("code.exe") ||
+        base == QStringLiteral("code") ||
+        base == QStringLiteral("code - insiders.exe") ||
+        base == QStringLiteral("code-insiders.exe") ||
+        base == QStringLiteral("code-insiders")) {
+        return AntigravitySurface::VsCode;
+    }
+    return std::nullopt;
+}
+
+QString IdeLauncher::findAntigravityAppExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString home = QDir::homePath();
+    const QStringList directCandidates = {
+        home + QStringLiteral("/AppData/Local/Programs/antigravity/Antigravity.exe"),
+        QStringLiteral("C:/Program Files/antigravity/Antigravity.exe"),
+        QStringLiteral("C:/Program Files/Antigravity/Antigravity.exe")
+    };
+
+    for (const QString &path : directCandidates) {
+        if (QFile::exists(path)) {
+            return QDir::toNativeSeparators(path);
+        }
+    }
+
+    static const QStringList pathCandidates = {
+        QStringLiteral("antigravity.cmd"),
+        QStringLiteral("antigravity")
+    };
+    for (const QString &name : pathCandidates) {
+        const QString found = QStandardPaths::findExecutable(name);
+        if (!found.isEmpty()) {
+            return QDir::toNativeSeparators(found);
+        }
+    }
+#else
+    const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity"));
+    if (!found.isEmpty()) {
+        return found;
+    }
+#endif
+
+    return QString();
+}
+
+QString IdeLauncher::findAntigravityIdeExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString home = QDir::homePath();
+    const QStringList directCandidates = {
+        home + QStringLiteral("/AppData/Local/Programs/Antigravity IDE/Antigravity IDE.exe"),
+        QStringLiteral("C:/Program Files/Antigravity IDE/Antigravity IDE.exe")
+    };
+
+    for (const QString &path : directCandidates) {
+        if (QFile::exists(path)) {
+            return QDir::toNativeSeparators(path);
+        }
+    }
+
+    static const QStringList pathCandidates = {
+        QStringLiteral("antigravity-ide.cmd"),
+        QStringLiteral("antigravity-ide")
+    };
+    for (const QString &name : pathCandidates) {
+        const QString found = QStandardPaths::findExecutable(name);
+        if (!found.isEmpty()) {
+            return QDir::toNativeSeparators(found);
+        }
+    }
+#else
+    const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity-ide"));
+    if (!found.isEmpty()) {
+        return found;
+    }
+#endif
+
+    return QString();
+}
+
+QString IdeLauncher::findVsCodeExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString home = QDir::homePath();
+    const QStringList directCandidates = {
+        home + QStringLiteral("/AppData/Local/Programs/Microsoft VS Code/Code.exe"),
+        QStringLiteral("C:/Program Files/Microsoft VS Code/Code.exe"),
+        home + QStringLiteral("/AppData/Local/Programs/Microsoft VS Code Insiders/Code - Insiders.exe"),
+        QStringLiteral("C:/Program Files/Microsoft VS Code Insiders/Code - Insiders.exe")
+    };
+
+    for (const QString &path : directCandidates) {
+        if (QFile::exists(path)) {
+            return QDir::toNativeSeparators(path);
+        }
+    }
+
+    static const QStringList pathCandidates = {
+        QStringLiteral("code.cmd"),
+        QStringLiteral("code"),
+        QStringLiteral("code-insiders.cmd"),
+        QStringLiteral("code-insiders")
+    };
+    for (const QString &name : pathCandidates) {
+        const QString found = QStandardPaths::findExecutable(name);
+        if (!found.isEmpty()) {
+            return QDir::toNativeSeparators(found);
+        }
+    }
+#else
+    static const QStringList pathCandidates = {
+        QStringLiteral("code"),
+        QStringLiteral("code-insiders")
+    };
+    for (const QString &name : pathCandidates) {
+        const QString found = QStandardPaths::findExecutable(name);
+        if (!found.isEmpty()) {
+            return found;
+        }
+    }
+#endif
+
+    return QString();
+}
+
+QString IdeLauncher::findExecutableForSurface(AntigravitySurface surface)
+{
+    switch (surface) {
+    case AntigravitySurface::App:
+        return findAntigravityAppExecutable();
+    case AntigravitySurface::VsCode:
+        return findVsCodeExecutable();
+    case AntigravitySurface::Ide:
+    default:
+        return findAntigravityIdeExecutable();
+    }
+}
+
+QString IdeLauncher::nextIsolatedProfileDir(const std::vector<ProfileSnapshot> &existingProfiles,
+                                            const QString &baseDirOverride)
+{
+    const QString baseDir = baseDirOverride.isEmpty()
+        ? (QDir::homePath() + QStringLiteral("/.ag-profiles"))
+        : baseDirOverride;
+
+    QSet<QString> usedPaths;
+    for (const auto &snap : existingProfiles) {
+        if (!snap.agUserDir.isEmpty()) {
+            usedPaths.insert(QDir::cleanPath(QDir::fromNativeSeparators(snap.agUserDir)).toLower());
+        }
+    }
+
+    for (int index = 2; index < 1000; ++index) {
+        const QString candidate = QDir(baseDir).filePath(QStringLiteral("account-%1").arg(index));
+        const QString normCandidate = QDir::cleanPath(QDir::fromNativeSeparators(candidate)).toLower();
+        if (!QDir(candidate).exists() && !usedPaths.contains(normCandidate)) {
+            return QDir::toNativeSeparators(candidate);
+        }
+    }
+
+    return QDir::toNativeSeparators(QDir(baseDir).filePath(QStringLiteral("account-new")));
+}
+
+bool IdeLauncher::launchSurface(AntigravitySurface surface, const QString &userDataDir, QString *outError)
+{
+    const QString exePath = findExecutableForSurface(surface);
+    if (exePath.isEmpty()) {
+        if (outError) {
+            *outError = QStringLiteral("%1 was not found.").arg(surfaceDisplayName(surface));
+        }
+        return false;
+    }
+
+    QStringList args;
+    if ((surface == AntigravitySurface::Ide || surface == AntigravitySurface::VsCode) &&
+        !userDataDir.isEmpty()) {
+        const QString nativeDir = QDir::toNativeSeparators(userDataDir);
+        QDir().mkpath(nativeDir);
+        args << QStringLiteral("--user-data-dir=%1").arg(nativeDir);
+    }
+
+    bool started = false;
+    if (exePath.endsWith(QStringLiteral(".cmd"), Qt::CaseInsensitive) ||
+        exePath.endsWith(QStringLiteral(".bat"), Qt::CaseInsensitive)) {
+        QStringList cmdArgs;
+        cmdArgs << QStringLiteral("/c") << exePath << args;
+        started = QProcess::startDetached(QStringLiteral("cmd.exe"), cmdArgs);
+    } else {
+        started = QProcess::startDetached(exePath, args);
+    }
+
+    if (!started && outError) {
+        *outError = QStringLiteral("Failed to start %1.").arg(surfaceDisplayName(surface));
+    }
+    return started;
+}
+
+bool IdeLauncher::launchForProfileDir(const QString &userDataDir, QString *outError)
+{
+    if (!findAntigravityIdeExecutable().isEmpty()) {
+        return launchSurface(AntigravitySurface::Ide, userDataDir, outError);
+    }
+    return launchSurface(AntigravitySurface::App, QString(), outError);
+}
+
+QString IdeLauncher::normalizeProfileDir(const QString &userDataDir)
+{
+    const QString effective = userDataDir.trimmed().isEmpty()
+        ? DefaultPaths::defaultAgDir(0)
+        : userDataDir.trimmed();
+    return QDir::cleanPath(QDir::fromNativeSeparators(effective)).toLower();
+}
+
+QString IdeLauncher::extractUserDataDirFromCommandLine(const QString &commandLine)
+{
+    static const QStringList flags = {
+        QStringLiteral("--user-data-dir"),
+        QStringLiteral("--user_data_dir")
+    };
+
+    int index = -1;
+    int flagLen = 0;
+    for (const QString &flag : flags) {
+        const int pos = commandLine.indexOf(flag, 0, Qt::CaseInsensitive);
+        if (pos != -1) {
+            index = pos;
+            flagLen = flag.length();
+            break;
+        }
+    }
+
+    if (index == -1) {
+        return QString();
+    }
+
+    int start = index + flagLen;
+    if (start < commandLine.length() &&
+        commandLine[start] != QLatin1Char('=') &&
+        !commandLine[start].isSpace()) {
+        return QString();
+    }
+
+    while (start < commandLine.length() &&
+           (commandLine[start] == QLatin1Char('=') || commandLine[start].isSpace())) {
+        ++start;
+    }
+
+    if (start >= commandLine.length()) {
+        return QString();
+    }
+
+    QChar quoteChar;
+    if (commandLine[start] == QLatin1Char('"') || commandLine[start] == QLatin1Char('\'')) {
+        quoteChar = commandLine[start];
+        ++start;
+    }
+
+    int end = start;
+    while (end < commandLine.length()) {
+        if (!quoteChar.isNull()) {
+            if (commandLine[end] == quoteChar) {
+                break;
+            }
+        } else if (commandLine[end].isSpace()) {
+            break;
+        }
+        ++end;
+    }
+
+    return commandLine.mid(start, end - start).trimmed();
+}
+
+bool IdeLauncher::focusRunningWindowByPid(uint32_t hostPid)
+{
+#ifdef Q_OS_WIN
+    if (hostPid == 0) {
+        return false;
+    }
+    QSet<uint32_t> targetPids;
+    targetPids.insert(hostPid);
+    return focusWindowForPidSet(targetPids);
+#else
+    Q_UNUSED(hostPid);
+    return false;
+#endif
+}
+
+bool IdeLauncher::focusRunningSurfaceWindow(AntigravitySurface surface)
+{
+#ifdef Q_OS_WIN
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (!hNtdll) {
+        return false;
+    }
+    auto queryProc = reinterpret_cast<pfnNtQueryInformationProcess>(
+        GetProcAddress(hNtdll, "NtQueryInformationProcess")
+    );
+    if (!queryProc) {
+        return false;
+    }
+
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    QSet<uint32_t> matchingPids;
+    auto readCmdLine = [&](uint32_t pid) -> QString {
+        QString cmdLine;
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc) {
+            return cmdLine;
+        }
+        ULONG returnLength = 0;
+        queryProc(hProc, 60, nullptr, 0, &returnLength);
+        if (returnLength > 0) {
+            std::vector<BYTE> buffer(returnLength);
+            if (queryProc(hProc, 60, buffer.data(), returnLength, &returnLength) >= 0) {
+                auto *unicodeStr = reinterpret_cast<UNICODE_STRING *>(buffer.data());
+                if (unicodeStr->Buffer && unicodeStr->Length > 0) {
+                    cmdLine = QString::fromWCharArray(
+                        unicodeStr->Buffer,
+                        unicodeStr->Length / sizeof(wchar_t)
+                    );
+                }
+            }
+        }
+        CloseHandle(hProc);
+        return cmdLine;
+    };
+
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            const QString exeName = QString::fromWCharArray(pe.szExeFile);
+            const auto detected = classifyProcessExeName(exeName);
+            if (!detected.has_value() || *detected != surface) {
+                continue;
+            }
+            const QString cmdLine = readCmdLine(pe.th32ProcessID);
+            if (cmdLine.contains(QStringLiteral("--type="), Qt::CaseInsensitive)) {
+                continue;
+            }
+            matchingPids.insert(static_cast<uint32_t>(pe.th32ProcessID));
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+
+    return focusWindowForPidSet(matchingPids);
+#else
+    Q_UNUSED(surface);
+    return false;
+#endif
+}
+
+bool IdeLauncher::focusRunningWindowForProfileDir(const QString &userDataDir)
+{
+#ifdef Q_OS_WIN
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (!hNtdll) {
+        return false;
+    }
+    auto queryProc = reinterpret_cast<pfnNtQueryInformationProcess>(
+        GetProcAddress(hNtdll, "NtQueryInformationProcess")
+    );
+    if (!queryProc) {
+        return false;
+    }
+
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    const QString targetNorm = normalizeProfileDir(userDataDir);
+    QSet<uint32_t> matchingPids;
+
+    auto readCmdLine = [&](uint32_t pid) -> QString {
+        QString cmdLine;
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc) {
+            return cmdLine;
+        }
+        ULONG returnLength = 0;
+        queryProc(hProc, 60, nullptr, 0, &returnLength);
+        if (returnLength > 0) {
+            std::vector<BYTE> buffer(returnLength);
+            if (queryProc(hProc, 60, buffer.data(), returnLength, &returnLength) >= 0) {
+                auto *unicodeStr = reinterpret_cast<UNICODE_STRING *>(buffer.data());
+                if (unicodeStr->Buffer && unicodeStr->Length > 0) {
+                    cmdLine = QString::fromWCharArray(
+                        unicodeStr->Buffer,
+                        unicodeStr->Length / sizeof(wchar_t)
+                    );
+                }
+            }
+        }
+        CloseHandle(hProc);
+        return cmdLine;
+    };
+
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            const QString exeName = QString::fromWCharArray(pe.szExeFile);
+            if (!exeName.contains(QStringLiteral("antigravity"), Qt::CaseInsensitive)) {
+                continue;
+            }
+            const QString cmdLine = readCmdLine(pe.th32ProcessID);
+            if (cmdLine.contains(QStringLiteral("--type="), Qt::CaseInsensitive)) {
+                continue;
+            }
+            const QString procDir = extractUserDataDirFromCommandLine(cmdLine);
+            const QString procNorm = normalizeProfileDir(procDir);
+            if (procNorm == targetNorm) {
+                matchingPids.insert(static_cast<uint32_t>(pe.th32ProcessID));
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+
+    return focusWindowForPidSet(matchingPids);
+#else
+    Q_UNUSED(userDataDir);
+    return false;
+#endif
+}
+
+SwitchResult IdeLauncher::openOrFocusSurface(AntigravitySurface surface, uint32_t preferredHostPid)
+{
+    if (preferredHostPid > 0 && focusRunningWindowByPid(preferredHostPid)) {
+        return {SwitchAction::FocusedExisting, QString()};
+    }
+
+    if (focusRunningSurfaceWindow(surface)) {
+        return {SwitchAction::FocusedExisting, QString()};
+    }
+
+    QString errMsg;
+    if (launchSurface(surface, QString(), &errMsg)) {
+        return {SwitchAction::LaunchedNew, QString()};
+    }
+
+    return {
+        SwitchAction::Failed,
+        errMsg.isEmpty()
+            ? QStringLiteral("Failed to start %1.").arg(surfaceDisplayName(surface))
+            : errMsg
+    };
+}
+
+SwitchResult IdeLauncher::switchToProfileDir(const QString &userDataDir)
+{
+    const QString targetDir = userDataDir.trimmed().isEmpty()
+        ? DefaultPaths::defaultAgDir(0)
+        : userDataDir.trimmed();
+
+    if (focusRunningWindowForProfileDir(targetDir)) {
+        return {SwitchAction::FocusedExisting, QString()};
+    }
+
+    QString errMsg;
+    if (launchForProfileDir(targetDir, &errMsg)) {
+        return {SwitchAction::LaunchedNew, QString()};
+    }
+
+    return {
+        SwitchAction::Failed,
+        errMsg.isEmpty() ? QStringLiteral("Failed to start Antigravity IDE.") : errMsg
+    };
+}
+
+std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vector<ProfileSnapshot> &snapshots,
+                                                                   const QString &currentActiveEmail,
+                                                                   const QString &providerFilter)
+{
+    struct RankedCandidate {
+        ProfileSnapshot snap;
+        long long effectiveBps{0};
+        long long weeklyBps{0};
+        long long fiveHourBps{0};
+        int tierRank{0};
+        bool isCurrent{false};
+    };
+
+    const QString normProviderFilter = providerFilter.trimmed().toLower();
+    std::vector<RankedCandidate> candidates;
+    candidates.reserve(snapshots.size());
+
+    for (const auto &snap : snapshots) {
+        if (!normProviderFilter.isEmpty()) {
+            const QString snapProvider = snap.isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
+            if (snapProvider != normProviderFilter) {
+                continue;
+            }
+        }
+        if ((snap.geminiFiveHour.hasData && snap.geminiFiveHour.remainingFraction <= 0.0) ||
+            (snap.geminiWeekly.hasData && snap.geminiWeekly.remainingFraction <= 0.0)) {
+            continue;
+        }
+        if (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required")) {
+            continue;
+        }
+
+        double effectiveGemini = 0.5;
+        if (snap.geminiFiveHour.hasData && snap.geminiWeekly.hasData) {
+            effectiveGemini = (std::min)(snap.geminiFiveHour.remainingFraction, snap.geminiWeekly.remainingFraction);
+        } else if (snap.geminiFiveHour.hasData) {
+            effectiveGemini = snap.geminiFiveHour.remainingFraction;
+        } else if (snap.geminiWeekly.hasData) {
+            effectiveGemini = snap.geminiWeekly.remainingFraction;
+        } else if (snap.agHasData) {
+            effectiveGemini = snap.lowestRemainingFraction;
+        }
+
+        const double weeklyScore = snap.geminiWeekly.hasData ? snap.geminiWeekly.remainingFraction : effectiveGemini;
+        const double fiveHourScore = snap.geminiFiveHour.hasData ? snap.geminiFiveHour.remainingFraction : effectiveGemini;
+
+        int tierRank = 0;
+        const QString tier = snap.effectiveTier();
+        if (tier == QStringLiteral("enterprise") || tier == QStringLiteral("ultra")) {
+            tierRank = 4;
+        } else if (tier == QStringLiteral("team") || tier == QStringLiteral("business") || tier == QStringLiteral("pro")) {
+            tierRank = 3;
+        } else if (tier == QStringLiteral("plus") || tier == QStringLiteral("edu")) {
+            tierRank = 2;
+        } else if (tier == QStringLiteral("free")) {
+            tierRank = 1;
+        }
+
+        const bool isCurrent = !currentActiveEmail.isEmpty() &&
+                               snap.accountEmail.compare(currentActiveEmail, Qt::CaseInsensitive) == 0;
+
+        RankedCandidate rc;
+        rc.snap = snap;
+        rc.effectiveBps = static_cast<long long>(std::lround(effectiveGemini * 10000.0));
+        rc.weeklyBps = static_cast<long long>(std::lround(weeklyScore * 10000.0));
+        rc.fiveHourBps = static_cast<long long>(std::lround(fiveHourScore * 10000.0));
+        rc.tierRank = tierRank;
+        rc.isCurrent = isCurrent;
+        candidates.push_back(std::move(rc));
+    }
+
+    if (candidates.empty()) {
+        return std::nullopt;
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const RankedCandidate &a, const RankedCandidate &b) {
+        if (a.effectiveBps != b.effectiveBps) {
+            return a.effectiveBps > b.effectiveBps;
+        }
+        if (a.weeklyBps != b.weeklyBps) {
+            return a.weeklyBps > b.weeklyBps;
+        }
+        if (a.fiveHourBps != b.fiveHourBps) {
+            return a.fiveHourBps > b.fiveHourBps;
+        }
+        if (a.tierRank != b.tierRank) {
+            return a.tierRank > b.tierRank;
+        }
+        if (a.isCurrent != b.isCurrent) {
+            return !a.isCurrent;
+        }
+        if (a.snap.sortOrder != b.snap.sortOrder) {
+            return a.snap.sortOrder < b.snap.sortOrder;
+        }
+        return a.snap.label.compare(b.snap.label, Qt::CaseInsensitive) < 0;
+    });
+
+    return candidates.front().snap;
+}
+
+QString IdeLauncher::codexSurfaceToSetting(CodexSurface surface)
+{
+    switch (surface) {
+    case CodexSurface::Cli:
+        return QStringLiteral("codex_cli");
+    case CodexSurface::VsCode:
+        return QStringLiteral("vscode");
+    case CodexSurface::DesktopApp:
+    default:
+        return QStringLiteral("codex_app");
+    }
+}
+
+CodexSurface IdeLauncher::codexSurfaceFromSetting(const QString &value, CodexSurface fallback)
+{
+    const QString norm = value.trimmed().toLower();
+    if (norm == QStringLiteral("codex_app") || norm == QStringLiteral("app") || norm == QStringLiteral("chatgpt")) {
+        return CodexSurface::DesktopApp;
+    }
+    if (norm == QStringLiteral("codex_cli") || norm == QStringLiteral("cli")) {
+        return CodexSurface::Cli;
+    }
+    if (norm == QStringLiteral("vscode") || norm == QStringLiteral("vs_code") || norm == QStringLiteral("code")) {
+        return CodexSurface::VsCode;
+    }
+    return fallback;
+}
+
+QString IdeLauncher::codexSurfaceDisplayName(CodexSurface surface)
+{
+    switch (surface) {
+    case CodexSurface::Cli:
+        return QStringLiteral("Codex CLI");
+    case CodexSurface::VsCode:
+        return QStringLiteral("VS Code");
+    case CodexSurface::DesktopApp:
+    default:
+        return QStringLiteral("ChatGPT Codex");
+    }
+}
+
+QString IdeLauncher::codexSurfaceShortName(CodexSurface surface)
+{
+    switch (surface) {
+    case CodexSurface::Cli:
+        return QStringLiteral("CLI");
+    case CodexSurface::VsCode:
+        return QStringLiteral("VS Code");
+    case CodexSurface::DesktopApp:
+    default:
+        return QStringLiteral("Codex");
+    }
+}
+
+QString IdeLauncher::findCodexDesktopExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (!localAppData.isEmpty()) {
+        const QString aliasPath = QDir::toNativeSeparators(localAppData + QStringLiteral("/Microsoft/WindowsApps/chatgpt-desktop.exe"));
+        if (QFile::exists(aliasPath)) {
+            return aliasPath;
+        }
+    }
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    if (!programFiles.isEmpty()) {
+        const QDir winApps(programFiles + QStringLiteral("/WindowsApps"));
+        if (winApps.exists()) {
+            const QStringList dirs = winApps.entryList(QStringList{QStringLiteral("OpenAI.Codex_*")}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+            for (const QString &dirName : dirs) {
+                const QString exePath = QDir::toNativeSeparators(winApps.filePath(dirName + QStringLiteral("/app/ChatGPT.exe")));
+                if (QFile::exists(exePath)) {
+                    return exePath;
+                }
+            }
+        }
+    }
+#endif
+    return QStandardPaths::findExecutable(QStringLiteral("chatgpt-desktop"));
+}
+
+QString IdeLauncher::findCodexCliExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("codex.exe"));
+#else
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("codex"));
+#endif
+    if (!onPath.isEmpty()) {
+        return QDir::toNativeSeparators(onPath);
+    }
+#ifdef Q_OS_WIN
+    const QString shim = QStandardPaths::findExecutable(QStringLiteral("codex.cmd"));
+    if (!shim.isEmpty()) {
+        const QDir npmBin(QFileInfo(shim).absolutePath());
+        const bool isArm = QSysInfo::buildCpuArchitecture() == QStringLiteral("arm64");
+        const QString target = isArm ? QStringLiteral("aarch64-pc-windows-msvc")
+                                    : QStringLiteral("x86_64-pc-windows-msvc");
+        const QString platformPackage = isArm ? QStringLiteral("codex-win32-arm64")
+                                             : QStringLiteral("codex-win32-x64");
+        const QString codexPackage = QStringLiteral("node_modules/@openai/codex/");
+        for (const auto &package : {codexPackage + QStringLiteral("node_modules/@openai/") + platformPackage + QLatin1Char('/'),
+                                    QStringLiteral("node_modules/@openai/") + platformPackage + QLatin1Char('/'),
+                                    codexPackage}) {
+            const QString exe = npmBin.filePath(package + QStringLiteral("vendor/") + target + QStringLiteral("/bin/codex.exe"));
+            if (QFileInfo(exe).isExecutable()) {
+                return QDir::toNativeSeparators(exe);
+            }
+        }
+    }
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (!localAppData.isEmpty()) {
+        const QDir binRoot(localAppData + QStringLiteral("/OpenAI/Codex/bin"));
+        if (binRoot.exists()) {
+            const QStringList dirs = binRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QString &sub : dirs) {
+                const QString exePath = QDir::toNativeSeparators(binRoot.filePath(sub + QStringLiteral("/codex.exe")));
+                if (QFile::exists(exePath)) {
+                    return exePath;
+                }
+            }
+        }
+    }
+#endif
+    return QString();
+}
+
+QString IdeLauncher::findClaudeCliExecutable()
+{
+#ifdef Q_OS_WIN
+    const QString executable = QStringLiteral("claude.exe");
+#else
+    const QString executable = QStringLiteral("claude");
+#endif
+    const QString onPath = QStandardPaths::findExecutable(executable);
+    return onPath.isEmpty()
+        ? QStandardPaths::findExecutable(executable, {QDir::home().filePath(QStringLiteral(".local/bin"))})
+        : onPath;
+}
+
+bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringList &arguments,
+                                      const QString &homeVariable, const QString &homeDir)
+{
+    if (executable.isEmpty()) {
+        return false;
+    }
+    QProcess process;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(homeVariable, QDir::toNativeSeparators(homeDir));
+    process.setProcessEnvironment(env);
+    process.setWorkingDirectory(QDir::homePath());
+#ifdef Q_OS_WIN
+    process.setProgram(executable);
+    process.setArguments(arguments);
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags &= ~DETACHED_PROCESS;
+        args->flags |= CREATE_NEW_CONSOLE;
+        args->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+    });
+#elif defined(Q_OS_MACOS)
+    process.setProgram(QStringLiteral("/usr/bin/osascript"));
+    process.setArguments(QStringList{
+        QStringLiteral("-e"),
+        QStringLiteral("on run argv\nset commandLine to \"cd \" & quoted form of (item 1 of argv) & \" && /usr/bin/env\"\nrepeat with arg in items 2 thru -1 of argv\nset commandLine to commandLine & \" \" & quoted form of (contents of arg)\nend repeat\ntell application \"Terminal\"\ndo script commandLine\nactivate\nend tell\nend run"),
+        QStringLiteral("--"), QDir::homePath(), homeVariable + QLatin1Char('=') + homeDir, executable
+    } + arguments);
+#else
+    QString terminal = QStandardPaths::findExecutable(QStringLiteral("x-terminal-emulator"));
+    if (terminal.isEmpty()) {
+        terminal = QStandardPaths::findExecutable(QStringLiteral("xterm"));
+    }
+    if (terminal.isEmpty()) {
+        return false;
+    }
+    process.setProgram(terminal);
+    process.setArguments(QStringList{QStringLiteral("-e"), executable} + arguments);
+#endif
+    return process.startDetached();
+}
+
+QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
+{
+    QVector<uint32_t> pids;
+#ifdef Q_OS_WIN
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) {
+        return pids;
+    }
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            const QString exeName = QString::fromWCharArray(pe.szExeFile).toLower();
+            if (exeName == QStringLiteral("chatgpt.exe") || exeName == QStringLiteral("chatgpt-desktop.exe")) {
+                pids.append(static_cast<uint32_t>(pe.th32ProcessID));
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+#endif
+    return pids;
+}
+
+SwitchResult IdeLauncher::openOrFocusCodexSurface(CodexSurface surface,
+                                                  uint32_t preferredPid,
+                                                  const QString &codexHomeDir)
+{
+    if (surface == CodexSurface::VsCode) {
+        return openOrFocusSurface(AntigravitySurface::VsCode, preferredPid);
+    }
+
+    if (surface == CodexSurface::Cli) {
+        const QString cliExe = findCodexCliExecutable();
+        if (cliExe.isEmpty()) {
+            return {SwitchAction::Failed, QStringLiteral("Codex CLI executable was not found on this PC.")};
+        }
+        const QString home = codexHomeDir.isEmpty() ? DefaultPaths::defaultCodexHome() : codexHomeDir;
+        if (launchAgentTerminal(cliExe, {QStringLiteral("-c"), QStringLiteral("cli_auth_credentials_store=\"file\"")},
+                                QStringLiteral("CODEX_HOME"), home)) {
+            return {SwitchAction::LaunchedNew, QString()};
+        }
+        return {SwitchAction::Failed, QStringLiteral("Failed to launch Codex CLI.")};
+    }
+
+    if (preferredPid > 0 && focusRunningWindowByPid(preferredPid)) {
+        return {SwitchAction::FocusedExisting, QString()};
+    }
+
+#ifdef Q_OS_WIN
+    const QVector<uint32_t> runningPids = findRunningCodexDesktopPids();
+    if (!runningPids.isEmpty()) {
+        QSet<uint32_t> pidSet;
+        for (uint32_t pid : runningPids) {
+            pidSet.insert(pid);
+        }
+        if (focusWindowForPidSet(pidSet)) {
+            return {SwitchAction::FocusedExisting, QString()};
+        }
+    }
+#endif
+
+    const QString desktopExe = findCodexDesktopExecutable();
+    if (!desktopExe.isEmpty()) {
+        if (QProcess::startDetached(desktopExe, {})) {
+            return {SwitchAction::LaunchedNew, QString()};
+        }
+    }
+
+#ifdef Q_OS_WIN
+    if (QProcess::startDetached(QStringLiteral("explorer.exe"), QStringList{QStringLiteral("shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App")})) {
+        return {SwitchAction::LaunchedNew, QString()};
+    }
+#endif
+
+    return {SwitchAction::Failed, QStringLiteral("ChatGPT Codex desktop app was not found on this PC.")};
+}
+
+bool IdeLauncher::configureCodexLogin(QProcess &process, const QString &stagingCodexHome)
+{
+    const QString cliExe = findCodexCliExecutable();
+    if (cliExe.isEmpty()) {
+        return false;
+    }
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("CODEX_HOME"), QDir::toNativeSeparators(stagingCodexHome));
+    process.setProcessEnvironment(env);
+    process.setWorkingDirectory(QDir::homePath());
+    process.setProgram(cliExe);
+    process.setArguments({QStringLiteral("-c"), QStringLiteral("cli_auth_credentials_store=\"file\""),
+                          QStringLiteral("login")});
+    return true;
+}

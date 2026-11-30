@@ -1,0 +1,71 @@
+#pragma once
+
+#include <QString>
+#include <QByteArray>
+#include <QHash>
+#include <QNetworkAccessManager>
+#include <memory>
+#include <cstdint>
+
+struct ExtractedOAuthCredentials {
+    QString email;
+    QString accessToken;
+    QString refreshToken;
+    int64_t expiresAt{0};
+    QString clientId;
+    QString clientSecret;
+};
+
+struct TokenFetchResult {
+    QString accessToken;
+    bool isSuccess{false};
+    bool requiresSignIn{false};
+    QString errorMessage;
+};
+
+class OAuthCredentialReader {
+public:
+    explicit OAuthCredentialReader(QNetworkAccessManager *networkManager = nullptr);
+    ~OAuthCredentialReader() = default;
+
+    static QByteArray loadElectronMasterKey(const QString &agUserDir);
+    static QByteArray decryptAes256Gcm(const QByteArray &key,
+                                       const QByteArray &nonce,
+                                       const QByteArray &ciphertext,
+                                       const QByteArray &tag);
+    static QByteArray unwrapBufferJsonIfNeeded(const QByteArray &payload);
+    static QByteArray decryptSecretIfProtected(const QByteArray &payload,
+                                               const QByteArray &masterKey = QByteArray());
+    static QString extractEmailFromIdToken(const QString &jwt);
+
+    static ExtractedOAuthCredentials readCredentialsFromUserDir(const QString &agUserDir);
+    static ExtractedOAuthCredentials readCredentialsFromCliHome(const QString &geminiCliHome);
+
+    TokenFetchResult getAccessToken(const QString &agUserDir,
+                                    const QString &geminiCliHome,
+                                    const QString &accountEmail);
+    TokenFetchResult getAccessToken(const QString &agUserDir, const QString &accountEmail);
+    void clearCache();
+
+    static QString exchangeRefreshToken(QNetworkAccessManager *manager,
+                                        const QString &refreshToken,
+                                        const QString &clientId,
+                                        const QString &clientSecret,
+                                        int64_t &outExpiresAt,
+                                        bool &outRequiresSignIn,
+                                        QString *outError = nullptr);
+
+private:
+    struct CachedToken {
+        QString email;
+        QString accessToken;
+        QString refreshToken;
+        QString clientId;
+        QString clientSecret;
+        int64_t expiresAt{0};
+    };
+
+    QHash<QString, CachedToken> m_cache;
+    QNetworkAccessManager *m_networkManager{nullptr};
+    std::unique_ptr<QNetworkAccessManager> m_ownedManager;
+};

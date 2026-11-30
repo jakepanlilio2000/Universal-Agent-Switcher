@@ -1,0 +1,107 @@
+#pragma once
+
+#include <QDialog>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QSlider>
+#include <QVBoxLayout>
+#include <QScrollArea>
+#include <QPushButton>
+#include <QLabel>
+#include <memory>
+#include <vector>
+#include <cstdint>
+#include "core/QuotaStore.hpp"
+#include "core/DefaultPaths.hpp"
+
+struct ProfileRowItem {
+    QWidget *containerWidget{nullptr};
+    QComboBox *providerCombo{nullptr};
+    QLineEdit *labelEdit{nullptr};
+    QLineEdit *emailEdit{nullptr};
+    QComboBox *tierCombo{nullptr};
+    QLineEdit *agDirEdit{nullptr};
+    QLineEdit *cliHomeEdit{nullptr};
+    QSpinBox *capSpinBox{nullptr};
+    QPushButton *useDefaultsBtn{nullptr};
+    QString originalEmail;
+    QString provider{QStringLiteral("gemini")};
+    QString providerAccountId;
+    QString accountStructure;
+    QString workspaceName;
+    QString syncState{QStringLiteral("no_data")};
+    QString detectedTier;
+    int64_t lastSyncedEpoch{0};
+    QString syncError;
+};
+
+class ProfileSettingsDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    explicit ProfileSettingsDialog(std::shared_ptr<QuotaStore> store, QWidget *parent = nullptr);
+    ~ProfileSettingsDialog() override = default;
+
+    int rowCount() const;
+    ProfileRowItem *rowItem(int index) const;
+    void triggerUseDefaults(int rowIndex);
+    void triggerUseAllDefaults();
+    QString scanStatusText() const;
+    void reloadFromStore();
+    void setRemoteSshStatusSummary(const QString &text, bool isWarning = false, bool isSuccess = false);
+    bool remoteSshAutoDetectChecked() const;
+    QString remoteSshHostsText() const;
+    void setRemoteSshSettings(bool autoDetect, const QString &hosts);
+    bool chromaThemeChecked() const;
+    QString selectedThemeId() const;
+    void setSelectedThemeId(const QString &themeId);
+    bool edgeSnapChecked() const;
+    int unfocusedOpacityValue() const;
+    void setAppearanceSettings(bool chromaEnabled, bool edgeSnapEnabled, int unfocusedOpacityPercent);
+    void setAppearanceSettings(const QString &themeId, bool edgeSnapEnabled, int unfocusedOpacityPercent);
+
+signals:
+    void profilesUpdated();
+    void signInNewAccountRequested();
+
+public slots:
+    void addAccountRow(const ProfileSnapshot *snapshot = nullptr);
+    void scanFolders();
+    void useDefaultPaths(int rowIndex);
+    void useAllDefaultPaths();
+    void removeRow(ProfileRowItem *item);
+    void saveAndClose();
+    void browseAgDir(QLineEdit *targetEdit);
+    void browseCliHome(QLineEdit *targetEdit);
+
+private:
+    void setupUi();
+    void loadProfiles();
+
+    std::shared_ptr<QuotaStore> m_store;
+    QVBoxLayout *m_rowsLayout{nullptr};
+    QWidget *m_rowsContainer{nullptr};
+    QLabel *m_scanStatusLabel{nullptr};
+    QComboBox *m_themeCombo{nullptr};
+    QCheckBox *m_edgeSnapCheckBox{nullptr};
+    QSlider *m_unfocusedOpacitySlider{nullptr};
+    QLabel *m_unfocusedOpacityValueLabel{nullptr};
+    QCheckBox *m_remoteSshAutoCheckBox{nullptr};
+    QLineEdit *m_remoteSshHostsEdit{nullptr};
+    QLabel *m_remoteSshStatusLabel{nullptr};
+    QCheckBox *m_autostartCheckBox{nullptr};
+    QCheckBox *m_autoSwitchCodex{nullptr};
+    QSpinBox *m_switchPercent{nullptr};
+    QSpinBox *m_refreshSeconds{nullptr};
+    QComboBox *m_preferredSurfaceCombo{nullptr};
+    std::vector<std::unique_ptr<ProfileRowItem>> m_rows;
+    struct DeletedProfileEntry {
+        QString key;
+        QString provider;
+        QString providerAccountId;
+        QString agUserDir;
+    };
+    std::vector<DeletedProfileEntry> m_deletedProfiles;
+};

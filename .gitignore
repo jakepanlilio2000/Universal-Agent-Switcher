@@ -1,0 +1,8 @@
+build/
+build-release/
+publish/
+.vs/
+*.user
+*.db
+*.db-wal
+*.db-shm
