@@ -280,6 +280,32 @@ jobs:
           merge-multiple: true
           github-token: ${{ github.token }}
           run-id: ${{ inputs.artifact_run_id || github.run_id }}
+      - name: Create missing beta tags
+        shell: bash
+        env:
+          BETAS: ${{ needs.plan.outputs.versions }}
+          BETA_TAG_PUSH_KEY: ${{ secrets.BETA_TAG_PUSH_KEY }}
+        run: |
+          remote=origin
+          if [[ -n "$BETA_TAG_PUSH_KEY" ]]; then
+            umask 077
+            key_dir=$(mktemp -d)
+            trap 'rm -rf -- "$key_dir"' EXIT
+            printf '%s\n' "$BETA_TAG_PUSH_KEY" | tr -d '\r' > "$key_dir/key"
+            unset BETA_TAG_PUSH_KEY
+            printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$key_dir/known_hosts"
+            export GIT_SSH_COMMAND="ssh -F /dev/null -i $key_dir/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$key_dir/known_hosts"
+            remote="git@github.com:$GITHUB_REPOSITORY.git"
+          fi
+          tags=$(jq -er '.[] | [.tag, .commit] | @tsv' <<< "$BETAS")
+          while IFS=$'\t' read -r tag commit; do
+            ref="refs/tags/$tag"
+            if git show-ref --verify --quiet "$ref"; then
+              test "$(git rev-parse "$ref^{commit}")" = "$commit"
+            else
+              git push "$remote" "$commit:$ref"
+            fi
+          done <<< "$tags"
       - name: Publish prereleases
         shell: pwsh
         env:
@@ -294,9 +320,6 @@ jobs:
                           "$prefix-linux-musl-x64.tar.gz", "$prefix-linux-musl-arm64.tar.gz")
             foreach ($file in $packages) {
               if (!(Test-Path -LiteralPath $file)) { throw "Missing release asset $file" }
-            }
-            if (!(git tag --list $beta.tag)) {
-              git push origin "$($beta.commit):refs/tags/$($beta.tag)"
             }
             $draft = & {
               $PSNativeCommandUseErrorActionPreference = $false
