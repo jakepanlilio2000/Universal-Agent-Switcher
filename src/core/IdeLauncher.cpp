@@ -897,9 +897,11 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
         return false;
     }
     QProcess process;
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.insert(homeVariable, QDir::toNativeSeparators(homeDir));
-    process.setProcessEnvironment(env);
+    if (!homeVariable.isEmpty()) {
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert(homeVariable, QDir::toNativeSeparators(homeDir));
+        process.setProcessEnvironment(env);
+    }
     process.setWorkingDirectory(QDir::homePath());
 #ifdef Q_OS_WIN
     process.setProgram(executable);
@@ -912,20 +914,29 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
     return process.startDetached();
 #elif defined(Q_OS_MACOS)
     process.setProgram(QStringLiteral("/usr/bin/osascript"));
-    process.setArguments(QStringList{
+    QStringList terminalArguments{
         QStringLiteral("-e"),
         QStringLiteral("on run argv\nset commandLine to \"cd \" & quoted form of (item 1 of argv) & \" && /usr/bin/env\"\nrepeat with arg in items 2 thru -1 of argv\nset commandLine to commandLine & \" \" & quoted form of (contents of arg)\nend repeat\ntell application \"Terminal\"\ndo script commandLine\nactivate\nend tell\nend run"),
-        QStringLiteral("--"), QDir::homePath(), homeVariable + QLatin1Char('=') + homeDir, executable
-    } + arguments);
+        QStringLiteral("--"), QDir::homePath()
+    };
+    if (!homeVariable.isEmpty()) {
+        terminalArguments.append(homeVariable + QLatin1Char('=') + homeDir);
+    }
+    terminalArguments.append(executable);
+    process.setArguments(terminalArguments + arguments);
     return process.startDetached();
 #else
-    const QString envExecutable = QStandardPaths::findExecutable(QStringLiteral("env"));
-    if (envExecutable.isEmpty()) {
-        return false;
-    }
     // Terminals backed by an existing process need the profile environment in the command.
-    const QStringList command = QStringList{envExecutable, homeVariable + QLatin1Char('=') + homeDir, executable}
-        + arguments;
+    QStringList command{executable};
+    if (!homeVariable.isEmpty()) {
+        const QString envExecutable = QStandardPaths::findExecutable(QStringLiteral("env"));
+        if (envExecutable.isEmpty()) {
+            return false;
+        }
+        command.prepend(homeVariable + QLatin1Char('=') + homeDir);
+        command.prepend(envExecutable);
+    }
+    command += arguments;
     struct Terminal {
         const char *name;
         const char *execFlag;

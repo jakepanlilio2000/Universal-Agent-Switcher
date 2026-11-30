@@ -100,6 +100,7 @@ if(WIN32)
 endif()
 
 set_target_properties(UniversalAgentSwitcher PROPERTIES
+    AUTORCC ON
     WIN32_EXECUTABLE ON
     MACOSX_BUNDLE ON
     MACOSX_BUNDLE_BUNDLE_NAME "Universal Agent Switcher"

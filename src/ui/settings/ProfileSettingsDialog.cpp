@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QDialogButtonBox>
 #include <QListWidget>
+#include <QSet>
 #include <QStackedWidget>
 #include <QUrl>
 #include <algorithm>
@@ -384,12 +385,6 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
         item->originalEmail = snapshot->accountEmail;
         item->provider = snapshot->isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
         item->providerAccountId = snapshot->providerAccountId;
-        item->accountStructure = snapshot->accountStructure;
-        item->workspaceName = snapshot->workspaceName;
-        item->syncState = snapshot->syncState;
-        item->detectedTier = snapshot->detectedTier;
-        item->lastSyncedEpoch = snapshot->lastSyncedEpoch;
-        item->syncError = snapshot->syncError;
     }
 
     item->providerCombo = new QComboBox(rowCard);
@@ -399,6 +394,7 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
     if (snapshot && snapshot->isCodex()) {
         item->providerCombo->setCurrentIndex(1);
     }
+    item->providerCombo->setEnabled(!snapshot);
     formLayout->addRow(QStringLiteral("Provider:"), item->providerCombo);
 
     item->labelEdit = new QLineEdit(rowCard);
@@ -830,6 +826,49 @@ void ProfileSettingsDialog::loadPreferences()
 
 void ProfileSettingsDialog::saveAndClose()
 {
+    std::vector<std::pair<ProfileRowItem *, ProfileConfig>> edits;
+    QSet<QString> accountKeys;
+    for (const auto &row : m_rows) {
+        if (!row->edited && !row->originalEmail.isEmpty()) {
+            accountKeys.insert(row->originalEmail.toLower());
+        }
+    }
+    for (size_t i = 0; i < m_rows.size(); ++i) {
+        const auto &row = m_rows[i];
+        if (!row->edited) {
+            continue;
+        }
+
+        ProfileConfig profile;
+        profile.displayEmail = row->emailEdit->text().trimmed();
+        profile.label = row->labelEdit->text().trimmed();
+        if (profile.displayEmail.isEmpty() || profile.label.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Enter an email and label for each edited account."));
+            return;
+        }
+        profile.provider = row->provider;
+        profile.accountEmail = profile.displayEmail;
+        if (profile.provider == QStringLiteral("codex")) {
+            if (!row->originalEmail.isEmpty()) {
+                profile.accountEmail = row->originalEmail;
+            } else if (!profile.accountEmail.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive)) {
+                profile.accountEmail = QStringLiteral("codex:%1:%2").arg(profile.accountEmail, QString::number(i + 1));
+            }
+        }
+        const auto foldedKey = profile.accountEmail.toLower();
+        if (accountKeys.contains(foldedKey)) {
+            QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("That account is already listed."));
+            return;
+        }
+        accountKeys.insert(foldedKey);
+        profile.agUserDir = row->agDirEdit->text().trimmed();
+        profile.geminiCliHome = row->cliHomeEdit->text().trimmed();
+        profile.cliDailyCap = row->capSpinBox->value();
+        profile.sortOrder = static_cast<int>(i);
+        profile.accountTier = row->tierCombo->currentData().toString();
+        edits.emplace_back(row.get(), std::move(profile));
+    }
+
     const bool wasAutoStart = m_autostartCheckBox && AutostartManager::is_enabled();
     const bool changeAutoStart = m_autostartCheckBox && m_autostartCheckBox->isChecked() != wasAutoStart;
     if (changeAutoStart && !AutostartManager::set_enabled(m_autostartCheckBox->isChecked())) {
@@ -862,73 +901,32 @@ void ProfileSettingsDialog::saveAndClose()
             return;
         }
 
-        for (const auto &deleted : m_deletedProfiles) {
-            const bool isCodex = (deleted.provider == QStringLiteral("codex")) ||
+        while (!m_deletedProfiles.empty()) {
+            const auto &deleted = m_deletedProfiles.back();
+            const bool isCodex = deleted.provider == QStringLiteral("codex") ||
                                  deleted.key.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive);
+            if ((isCodex && !m_store->dismiss_codex_account(deleted.key, deleted.providerAccountId)) ||
+                !m_store->delete_profile(deleted.key)) {
+                QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not remove the account. Try saving again."));
+                return;
+            }
             if (isCodex) {
-                m_store->dismiss_codex_account(deleted.key, deleted.providerAccountId);
                 CodexUsageClient::removeCachedProfileDir(deleted.providerAccountId);
             }
-            m_store->delete_profile(deleted.key);
+            m_deletedProfiles.pop_back();
         }
-        m_deletedProfiles.clear();
 
-        for (size_t i = 0; i < m_rows.size(); ++i) {
-            const auto &row = m_rows[i];
-            if (!row->originalEmail.isEmpty() && !row->edited) {
-                continue;
+        for (auto &[row, profile] : edits) {
+            const bool saved = row->originalEmail.isEmpty() ? m_store->add_profile(profile)
+                : m_store->update_profile(row->originalEmail, profile);
+            if (!saved) {
+                QMessageBox::warning(this, QStringLiteral("Settings"),
+                                     QStringLiteral("Could not save %1. Check for a duplicate account and try again.").arg(profile.label));
+                return;
             }
-            const QString enteredEmail = row->emailEdit->text().trimmed();
-            const QString label = row->labelEdit->text().trimmed();
-            const QString agDir = row->agDirEdit->text().trimmed();
-            const QString cliHome = row->cliHomeEdit->text().trimmed();
-            const int cap = row->capSpinBox->value();
-            const int sortOrder = static_cast<int>(i);
-            const QString provider = row->providerCombo
-                ? row->providerCombo->currentData().toString().trimmed().toLower()
-                : row->provider;
-            const bool isCodex = (provider == QStringLiteral("codex"));
-
-            QString accountKey = enteredEmail;
-            if (isCodex) {
-                if (!row->originalEmail.isEmpty() && row->originalEmail.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive)) {
-                    accountKey = row->originalEmail;
-                } else if (!row->providerAccountId.trimmed().isEmpty()) {
-                    accountKey = QStringLiteral("codex:%1").arg(row->providerAccountId.trimmed().toLower());
-                } else if (!enteredEmail.isEmpty()) {
-                    accountKey = enteredEmail.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive)
-                        ? enteredEmail
-                        : QStringLiteral("codex:%1:%2").arg(enteredEmail, QString::number(i + 1));
-                }
-            }
-
-            if (!accountKey.isEmpty() && !label.isEmpty()) {
-                ProfileConfig cfg;
-                cfg.accountEmail = accountKey;
-                cfg.label = label;
-                cfg.agUserDir = agDir;
-                cfg.geminiCliHome = cliHome;
-                cfg.cliDailyCap = cap;
-                cfg.sortOrder = sortOrder;
-                cfg.accountTier = row->tierCombo ? row->tierCombo->currentData().toString() : QStringLiteral("auto");
-                cfg.syncState = row->syncState.isEmpty() ? QStringLiteral("no_data") : row->syncState;
-                cfg.detectedTier = row->detectedTier;
-                cfg.lastSyncedEpoch = row->lastSyncedEpoch;
-                cfg.syncError = row->syncError;
-                cfg.provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
-                cfg.displayEmail = enteredEmail;
-                cfg.providerAccountId = row->providerAccountId;
-                cfg.accountStructure = row->accountStructure;
-                cfg.workspaceName = row->workspaceName;
-
-                if (row->originalEmail.isEmpty()) {
-                    m_store->add_profile(cfg);
-                    row->originalEmail = accountKey;
-                } else {
-                    m_store->update_profile(row->originalEmail, cfg);
-                    row->originalEmail = accountKey;
-                }
-            }
+            row->originalEmail = profile.accountEmail;
+            row->providerCombo->setEnabled(false);
+            row->edited = false;
         }
     }
 

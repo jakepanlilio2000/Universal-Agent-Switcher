@@ -194,87 +194,32 @@ bool QuotaStore::createTablesIfMissing()
     }
 
     QSqlQuery tableInfoQuery(db);
-    if (tableInfoQuery.exec(QStringLiteral("PRAGMA table_info(profiles);"))) {
-        bool hasSortOrder = false;
-        bool hasSyncState = false;
-        bool hasAccountTier = false;
-        bool hasDetectedTier = false;
-        bool hasLastSyncedEpoch = false;
-        bool hasSyncError = false;
-        bool hasProvider = false;
-        bool hasDisplayEmail = false;
-        bool hasProviderAccountId = false;
-        bool hasAccountStructure = false;
-        bool hasWorkspaceName = false;
-        while (tableInfoQuery.next()) {
-            const QString colName = tableInfoQuery.value(1).toString();
-            if (colName == QStringLiteral("sort_order")) {
-                hasSortOrder = true;
-            } else if (colName == QStringLiteral("sync_state")) {
-                hasSyncState = true;
-            } else if (colName == QStringLiteral("account_tier")) {
-                hasAccountTier = true;
-            } else if (colName == QStringLiteral("detected_tier")) {
-                hasDetectedTier = true;
-            } else if (colName == QStringLiteral("last_synced_epoch")) {
-                hasLastSyncedEpoch = true;
-            } else if (colName == QStringLiteral("sync_error")) {
-                hasSyncError = true;
-            } else if (colName == QStringLiteral("provider")) {
-                hasProvider = true;
-            } else if (colName == QStringLiteral("display_email")) {
-                hasDisplayEmail = true;
-            } else if (colName == QStringLiteral("provider_account_id")) {
-                hasProviderAccountId = true;
-            } else if (colName == QStringLiteral("account_structure")) {
-                hasAccountStructure = true;
-            } else if (colName == QStringLiteral("workspace_name")) {
-                hasWorkspaceName = true;
-            }
-        }
-        if (!hasSortOrder) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;"));
-        }
-        if (!hasSyncState) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'no_data';"));
-        }
-        if (!hasAccountTier) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN account_tier TEXT NOT NULL DEFAULT 'auto';"));
-        }
-        if (!hasDetectedTier) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN detected_tier TEXT NOT NULL DEFAULT '';"));
-        }
-        if (!hasLastSyncedEpoch) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN last_synced_epoch INTEGER NOT NULL DEFAULT 0;"));
-        }
-        if (!hasSyncError) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN sync_error TEXT NOT NULL DEFAULT '';"));
-        }
-        if (!hasProvider) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN provider TEXT NOT NULL DEFAULT 'gemini';"));
-        }
-        if (!hasDisplayEmail) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN display_email TEXT NOT NULL DEFAULT '';"));
-        }
-        if (!hasProviderAccountId) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN provider_account_id TEXT NOT NULL DEFAULT '';"));
-        }
-        if (!hasAccountStructure) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN account_structure TEXT NOT NULL DEFAULT '';"));
-        }
-        if (!hasWorkspaceName) {
-            QSqlQuery alterQuery(db);
-            alterQuery.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN workspace_name TEXT NOT NULL DEFAULT '';"));
+    if (!tableInfoQuery.exec(QStringLiteral("PRAGMA table_info(profiles);"))) {
+        return false;
+    }
+    QSet<QString> profileColumns;
+    while (tableInfoQuery.next()) {
+        profileColumns.insert(tableInfoQuery.value(1).toString());
+    }
+    tableInfoQuery.finish();
+    const struct { const char *name; const char *definition; } columns[] = {
+        {"sort_order", "INTEGER NOT NULL DEFAULT 0"},
+        {"sync_state", "TEXT NOT NULL DEFAULT 'no_data'"},
+        {"account_tier", "TEXT NOT NULL DEFAULT 'auto'"},
+        {"detected_tier", "TEXT NOT NULL DEFAULT ''"},
+        {"last_synced_epoch", "INTEGER NOT NULL DEFAULT 0"},
+        {"sync_error", "TEXT NOT NULL DEFAULT ''"},
+        {"provider", "TEXT NOT NULL DEFAULT 'gemini'"},
+        {"display_email", "TEXT NOT NULL DEFAULT ''"},
+        {"provider_account_id", "TEXT NOT NULL DEFAULT ''"},
+        {"account_structure", "TEXT NOT NULL DEFAULT ''"},
+        {"workspace_name", "TEXT NOT NULL DEFAULT ''"},
+    };
+    for (const auto &column : columns) {
+        const auto name = QString::fromLatin1(column.name);
+        if (!profileColumns.contains(name) && !query.exec(QStringLiteral("ALTER TABLE profiles ADD COLUMN %1 %2;")
+                .arg(name, QString::fromLatin1(column.definition)))) {
+            return false;
         }
     }
 
@@ -353,6 +298,10 @@ bool QuotaStore::createTablesIfMissing()
     );
 
     if (!query.exec(createGeminiCliUsageSql)) {
+        return false;
+    }
+    if (!query.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_gemini_usage_email_epoch "
+                                   "ON gemini_cli_usage(account_email, recorded_at_epoch);"))) {
         return false;
     }
 
@@ -537,11 +486,6 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
     const int64_t lastMidnightBoundary = last_midnight_pacific();
     const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
 
-    struct ExpiredQuotaKey {
-        QString email;
-        QString modelGroup;
-        QString windowType;
-    };
     struct LoadedQuotaRow {
         QString modelGroup;
         QString windowType;
@@ -550,9 +494,6 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
         QString resetIso;
         int64_t polledEpoch{0};
     };
-    std::vector<ExpiredQuotaKey> expiredToUpdate;
-    std::vector<ExpiredQuotaKey> staleToDelete;
-
     while (profileQuery.next()) {
         ProfileSnapshot snapshot;
         snapshot.accountEmail = profileQuery.value(0).toString();
@@ -626,7 +567,6 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
             const QString slotKey = row.effectivePool + QLatin1Char('|') + row.windowType;
             const int64_t slotMaxEpoch = maxEpochBySlot.value(slotKey, 0);
             if (slotMaxEpoch > 0 && row.polledEpoch > 0 && (slotMaxEpoch - row.polledEpoch) > 60) {
-                staleToDelete.push_back({snapshot.accountEmail, row.modelGroup, row.windowType});
                 continue;
             }
 
@@ -635,7 +575,6 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
             const QDateTime resetDateTime = QDateTime::fromString(row.resetIso, Qt::ISODate);
             if (resetDateTime.isValid() && resetDateTime.toUTC() <= nowUtc) {
                 fraction = 1.0;
-                expiredToUpdate.push_back({snapshot.accountEmail, row.modelGroup, row.windowType});
             }
 
             if (fraction < lowestFraction) {
@@ -670,7 +609,7 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
 
         QSqlQuery usageQuery(db);
         usageQuery.prepare(QStringLiteral(
-            "SELECT COUNT(*) FROM gemini_cli_usage "
+            "SELECT COUNT(*), COALESCE(MAX(hit_quota_wall), 0) FROM gemini_cli_usage "
             "WHERE account_email = :email AND recorded_at_epoch >= :since_epoch;"
         ));
         usageQuery.bindValue(QStringLiteral(":email"), snapshot.accountEmail);
@@ -678,49 +617,10 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
 
         if (usageQuery.exec() && usageQuery.next()) {
             snapshot.todayCliRequests = usageQuery.value(0).toInt();
-        } else {
-            snapshot.todayCliRequests = 0;
-        }
-
-        QSqlQuery wallQuery(db);
-        wallQuery.prepare(QStringLiteral(
-            "SELECT COUNT(*) FROM gemini_cli_usage "
-            "WHERE account_email = :email AND recorded_at_epoch >= :since_epoch AND hit_quota_wall = 1;"
-        ));
-        wallQuery.bindValue(QStringLiteral(":email"), snapshot.accountEmail);
-        wallQuery.bindValue(QStringLiteral(":since_epoch"), static_cast<qlonglong>(lastMidnightBoundary));
-
-        if (wallQuery.exec() && wallQuery.next()) {
-            snapshot.hitQuotaWallToday = (wallQuery.value(0).toInt() > 0);
-        } else {
-            snapshot.hitQuotaWallToday = false;
+            snapshot.hitQuotaWallToday = usageQuery.value(1).toBool();
         }
 
         snapshots.push_back(std::move(snapshot));
-    }
-
-    for (const auto &item : expiredToUpdate) {
-        QSqlQuery updateQuery(db);
-        updateQuery.prepare(QStringLiteral(
-            "UPDATE antigravity_quotas SET remaining_fraction = 1.0 "
-            "WHERE account_email = :email AND model_group = :group AND window_type = :window;"
-        ));
-        updateQuery.bindValue(QStringLiteral(":email"), item.email);
-        updateQuery.bindValue(QStringLiteral(":group"), item.modelGroup);
-        updateQuery.bindValue(QStringLiteral(":window"), item.windowType);
-        updateQuery.exec();
-    }
-
-    for (const auto &item : staleToDelete) {
-        QSqlQuery delQuery(db);
-        delQuery.prepare(QStringLiteral(
-            "DELETE FROM antigravity_quotas "
-            "WHERE account_email = :email AND model_group = :group AND window_type = :window;"
-        ));
-        delQuery.bindValue(QStringLiteral(":email"), item.email);
-        delQuery.bindValue(QStringLiteral(":group"), item.modelGroup);
-        delQuery.bindValue(QStringLiteral(":window"), item.windowType);
-        delQuery.exec();
     }
 
     return snapshots;
@@ -919,25 +819,10 @@ bool QuotaStore::add_profile(const ProfileConfig &profile)
         "(account_email, label, ag_user_dir, gemini_cli_home, cli_daily_cap, sort_order, sync_state, "
         "account_tier, detected_tier, last_synced_epoch, sync_error, "
         "provider, display_email, provider_account_id, account_structure, workspace_name) "
-        "VALUES (:email, :label, :ag_dir, :cli_home, :cap, :sort_order, :sync_state, "
+        "SELECT :email, :label, :ag_dir, :cli_home, :cap, :sort_order, :sync_state, "
         ":account_tier, :detected_tier, :last_synced, :sync_error, "
-        ":provider, :display_email, :provider_account_id, :account_structure, :workspace_name) "
-        "ON CONFLICT(account_email) DO UPDATE SET "
-        "label = excluded.label, "
-        "ag_user_dir = excluded.ag_user_dir, "
-        "gemini_cli_home = excluded.gemini_cli_home, "
-        "cli_daily_cap = excluded.cli_daily_cap, "
-        "sort_order = excluded.sort_order, "
-        "sync_state = excluded.sync_state, "
-        "account_tier = excluded.account_tier, "
-        "detected_tier = CASE WHEN excluded.detected_tier != '' THEN excluded.detected_tier ELSE profiles.detected_tier END, "
-        "last_synced_epoch = CASE WHEN excluded.last_synced_epoch > 0 THEN excluded.last_synced_epoch ELSE profiles.last_synced_epoch END, "
-        "sync_error = excluded.sync_error, "
-        "provider = excluded.provider, "
-        "display_email = CASE WHEN excluded.display_email != '' THEN excluded.display_email ELSE profiles.display_email END, "
-        "provider_account_id = CASE WHEN excluded.provider_account_id != '' THEN excluded.provider_account_id ELSE profiles.provider_account_id END, "
-        "account_structure = CASE WHEN excluded.account_structure != '' THEN excluded.account_structure ELSE profiles.account_structure END, "
-        "workspace_name = CASE WHEN excluded.workspace_name != '' THEN excluded.workspace_name ELSE profiles.workspace_name END;"
+        ":provider, :display_email, :provider_account_id, :account_structure, :workspace_name "
+        "WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE LOWER(account_email) = LOWER(:email));"
     ));
 
     const QString syncStateVal = !profile.syncState.isEmpty() ? profile.syncState : QStringLiteral("no_data");
@@ -961,7 +846,7 @@ bool QuotaStore::add_profile(const ProfileConfig &profile)
     query.bindValue(QStringLiteral(":account_structure"), nonNull(profile.accountStructure));
     query.bindValue(QStringLiteral(":workspace_name"), nonNull(profile.workspaceName));
 
-    return query.exec();
+    return query.exec() && query.numRowsAffected() == 1;
 }
 
 bool QuotaStore::update_profile(const QString &originalEmail, const ProfileConfig &updated)
@@ -972,129 +857,57 @@ bool QuotaStore::update_profile(const QString &originalEmail, const ProfileConfi
         return false;
     }
 
-    const QString syncStateVal = !updated.syncState.isEmpty() ? updated.syncState : QStringLiteral("no_data");
-    const QString tierVal = !updated.accountTier.isEmpty() ? updated.accountTier : QStringLiteral("auto");
-    const QString detectedVal = nonNull(updated.detectedTier);
-    const QString errorVal = nonNull(updated.syncError);
-    const QString providerVal = !updated.provider.trimmed().isEmpty() ? updated.provider.trimmed().toLower() : QStringLiteral("gemini");
-
     QSqlDatabase &db = scoped.db;
-    if (originalEmail.isEmpty() || originalEmail == updated.accountEmail) {
-        QSqlQuery query(db);
-        query.prepare(QStringLiteral(
-            "INSERT INTO profiles "
-            "(account_email, label, ag_user_dir, gemini_cli_home, cli_daily_cap, sort_order, sync_state, "
-            "account_tier, detected_tier, last_synced_epoch, sync_error, "
-            "provider, display_email, provider_account_id, account_structure, workspace_name) "
-            "VALUES (:email, :label, :ag_dir, :cli_home, :cap, :sort_order, :sync_state, "
-            ":account_tier, :detected_tier, :last_synced, :sync_error, "
-            ":provider, :display_email, :provider_account_id, :account_structure, :workspace_name) "
-            "ON CONFLICT(account_email) DO UPDATE SET "
-            "label = excluded.label, "
-            "ag_user_dir = excluded.ag_user_dir, "
-            "gemini_cli_home = excluded.gemini_cli_home, "
-            "cli_daily_cap = excluded.cli_daily_cap, "
-            "sort_order = excluded.sort_order, "
-            "sync_state = excluded.sync_state, "
-            "account_tier = excluded.account_tier, "
-            "detected_tier = CASE WHEN excluded.detected_tier != '' THEN excluded.detected_tier ELSE profiles.detected_tier END, "
-            "last_synced_epoch = CASE WHEN excluded.last_synced_epoch > 0 THEN excluded.last_synced_epoch ELSE profiles.last_synced_epoch END, "
-            "sync_error = CASE WHEN excluded.last_synced_epoch > 0 OR excluded.sync_error != '' THEN excluded.sync_error ELSE profiles.sync_error END, "
-            "provider = excluded.provider, "
-            "display_email = CASE WHEN excluded.display_email != '' THEN excluded.display_email ELSE profiles.display_email END, "
-            "provider_account_id = CASE WHEN excluded.provider_account_id != '' THEN excluded.provider_account_id ELSE profiles.provider_account_id END, "
-            "account_structure = CASE WHEN excluded.account_structure != '' THEN excluded.account_structure ELSE profiles.account_structure END, "
-            "workspace_name = CASE WHEN excluded.workspace_name != '' THEN excluded.workspace_name ELSE profiles.workspace_name END;"
-        ));
-
-        query.bindValue(QStringLiteral(":email"), nonNull(updated.accountEmail));
-        query.bindValue(QStringLiteral(":label"), nonNull(updated.label));
-        query.bindValue(QStringLiteral(":ag_dir"), nonNull(updated.agUserDir));
-        query.bindValue(QStringLiteral(":cli_home"), nonNull(updated.geminiCliHome));
-        query.bindValue(QStringLiteral(":cap"), updated.cliDailyCap);
-        query.bindValue(QStringLiteral(":sort_order"), updated.sortOrder);
-        query.bindValue(QStringLiteral(":sync_state"), nonNull(syncStateVal));
-        query.bindValue(QStringLiteral(":account_tier"), nonNull(tierVal));
-        query.bindValue(QStringLiteral(":detected_tier"), detectedVal);
-        query.bindValue(QStringLiteral(":last_synced"), static_cast<qlonglong>(updated.lastSyncedEpoch));
-        query.bindValue(QStringLiteral(":sync_error"), errorVal);
-        query.bindValue(QStringLiteral(":provider"), nonNull(providerVal));
-        query.bindValue(QStringLiteral(":display_email"), nonNull(updated.displayEmail));
-        query.bindValue(QStringLiteral(":provider_account_id"), nonNull(updated.providerAccountId));
-        query.bindValue(QStringLiteral(":account_structure"), nonNull(updated.accountStructure));
-        query.bindValue(QStringLiteral(":workspace_name"), nonNull(updated.workspaceName));
-
-        return query.exec();
-    }
-
-    if (!db.transaction()) {
+    const bool renaming = originalEmail != updated.accountEmail;
+    if (renaming && !db.transaction()) {
         return false;
     }
 
-    QSqlQuery qAntigravity(db);
-    qAntigravity.prepare(QStringLiteral("UPDATE antigravity_quotas SET account_email = :new_email WHERE account_email = :orig_email;"));
-    qAntigravity.bindValue(QStringLiteral(":new_email"), nonNull(updated.accountEmail));
-    qAntigravity.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
-    if (!qAntigravity.exec()) {
-        db.rollback();
-        return false;
-    }
-
-    QSqlQuery qCli(db);
-    qCli.prepare(QStringLiteral("UPDATE gemini_cli_usage SET account_email = :new_email WHERE account_email = :orig_email;"));
-    qCli.bindValue(QStringLiteral(":new_email"), nonNull(updated.accountEmail));
-    qCli.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
-    if (!qCli.exec()) {
-        db.rollback();
-        return false;
-    }
-
-    QSqlQuery qProfile(db);
-    qProfile.prepare(QStringLiteral(
+    QSqlQuery profile(db);
+    profile.prepare(QStringLiteral(
         "UPDATE profiles SET account_email = :new_email, label = :label, ag_user_dir = :ag_dir, "
-        "gemini_cli_home = :cli_home, cli_daily_cap = :cap, sort_order = :sort_order, sync_state = :sync_state, "
-        "account_tier = :account_tier, "
-        "detected_tier = CASE WHEN :detected_tier != '' THEN :detected_tier2 ELSE detected_tier END, "
-        "last_synced_epoch = CASE WHEN :last_synced > 0 THEN :last_synced2 ELSE last_synced_epoch END, "
-        "sync_error = CASE WHEN :last_synced3 > 0 OR :sync_error != '' THEN :sync_error2 ELSE sync_error END, "
-        "provider = :provider, "
-        "display_email = CASE WHEN :display_email != '' THEN :display_email2 ELSE display_email END, "
-        "provider_account_id = CASE WHEN :provider_account_id != '' THEN :provider_account_id2 ELSE provider_account_id END, "
-        "account_structure = CASE WHEN :account_structure != '' THEN :account_structure2 ELSE account_structure END, "
-        "workspace_name = CASE WHEN :workspace_name != '' THEN :workspace_name2 ELSE workspace_name END "
-        "WHERE account_email = :orig_email;"
+        "gemini_cli_home = :cli_home, cli_daily_cap = :cap, sort_order = :sort_order, "
+        "account_tier = :account_tier, display_email = :display_email "
+        "WHERE account_email = :orig_email AND NOT EXISTS ("
+        "SELECT 1 FROM profiles AS other WHERE LOWER(other.account_email) = LOWER(:new_email) "
+        "AND other.account_email != :orig_email);"
     ));
-    qProfile.bindValue(QStringLiteral(":new_email"), nonNull(updated.accountEmail));
-    qProfile.bindValue(QStringLiteral(":label"), nonNull(updated.label));
-    qProfile.bindValue(QStringLiteral(":ag_dir"), nonNull(updated.agUserDir));
-    qProfile.bindValue(QStringLiteral(":cli_home"), nonNull(updated.geminiCliHome));
-    qProfile.bindValue(QStringLiteral(":cap"), updated.cliDailyCap);
-    qProfile.bindValue(QStringLiteral(":sort_order"), updated.sortOrder);
-    qProfile.bindValue(QStringLiteral(":sync_state"), nonNull(syncStateVal));
-    qProfile.bindValue(QStringLiteral(":account_tier"), nonNull(tierVal));
-    qProfile.bindValue(QStringLiteral(":detected_tier"), detectedVal);
-    qProfile.bindValue(QStringLiteral(":detected_tier2"), detectedVal);
-    qProfile.bindValue(QStringLiteral(":last_synced"), static_cast<qlonglong>(updated.lastSyncedEpoch));
-    qProfile.bindValue(QStringLiteral(":last_synced2"), static_cast<qlonglong>(updated.lastSyncedEpoch));
-    qProfile.bindValue(QStringLiteral(":last_synced3"), static_cast<qlonglong>(updated.lastSyncedEpoch));
-    qProfile.bindValue(QStringLiteral(":sync_error"), errorVal);
-    qProfile.bindValue(QStringLiteral(":sync_error2"), errorVal);
-    qProfile.bindValue(QStringLiteral(":provider"), nonNull(providerVal));
-    qProfile.bindValue(QStringLiteral(":display_email"), nonNull(updated.displayEmail));
-    qProfile.bindValue(QStringLiteral(":display_email2"), nonNull(updated.displayEmail));
-    qProfile.bindValue(QStringLiteral(":provider_account_id"), nonNull(updated.providerAccountId));
-    qProfile.bindValue(QStringLiteral(":provider_account_id2"), nonNull(updated.providerAccountId));
-    qProfile.bindValue(QStringLiteral(":account_structure"), nonNull(updated.accountStructure));
-    qProfile.bindValue(QStringLiteral(":account_structure2"), nonNull(updated.accountStructure));
-    qProfile.bindValue(QStringLiteral(":workspace_name"), nonNull(updated.workspaceName));
-    qProfile.bindValue(QStringLiteral(":workspace_name2"), nonNull(updated.workspaceName));
-    qProfile.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
-    if (!qProfile.exec()) {
+    profile.bindValue(QStringLiteral(":new_email"), nonNull(updated.accountEmail));
+    profile.bindValue(QStringLiteral(":label"), nonNull(updated.label));
+    profile.bindValue(QStringLiteral(":ag_dir"), nonNull(updated.agUserDir));
+    profile.bindValue(QStringLiteral(":cli_home"), nonNull(updated.geminiCliHome));
+    profile.bindValue(QStringLiteral(":cap"), updated.cliDailyCap);
+    profile.bindValue(QStringLiteral(":sort_order"), updated.sortOrder);
+    profile.bindValue(QStringLiteral(":account_tier"), updated.accountTier.isEmpty() ? QStringLiteral("auto") : updated.accountTier);
+    profile.bindValue(QStringLiteral(":display_email"), nonNull(updated.displayEmail));
+    profile.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
+    const bool updatedProfile = profile.exec() && profile.numRowsAffected() == 1;
+    profile.finish();
+    if (!renaming) {
+        return updatedProfile;
+    }
+    if (!updatedProfile) {
         db.rollback();
         return false;
     }
 
-    return db.commit();
+    for (const auto &sql : {
+            QStringLiteral("UPDATE antigravity_quotas SET account_email = :new_email WHERE account_email = :orig_email;"),
+            QStringLiteral("UPDATE gemini_cli_usage SET account_email = :new_email WHERE account_email = :orig_email;")}) {
+        QSqlQuery update(db);
+        update.prepare(sql);
+        update.bindValue(QStringLiteral(":new_email"), updated.accountEmail);
+        update.bindValue(QStringLiteral(":orig_email"), originalEmail);
+        if (!update.exec()) {
+            db.rollback();
+            return false;
+        }
+    }
+    if (!db.commit()) {
+        db.rollback();
+        return false;
+    }
+    return true;
 }
 
 bool QuotaStore::update_profile(const QString &accountEmail,

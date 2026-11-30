@@ -54,7 +54,7 @@ public:
     static bool configureCodexLogin(QProcess &process, const QString &stagingCodexHome);
     static QString findClaudeCliExecutable();
     static bool launchAgentTerminal(const QString &executable, const QStringList &arguments,
-                                    const QString &homeVariable, const QString &homeDir);
+                                    const QString &homeVariable = {}, const QString &homeDir = {});
     static std::optional<AntigravitySurface> classifyProcessExeName(const QString &exeName);
     static QString findAntigravityAppExecutable();
     static QString findAntigravityIdeExecutable();

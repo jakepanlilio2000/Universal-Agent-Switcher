@@ -82,6 +82,8 @@ On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --i
 
 [GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) builds and checks every platform asset before publishing a beta. Documentation and workflow-only commits leave the beta number unchanged.
 
+Each new beta includes a changelog in its release notes and as a downloadable Markdown file. The changelog uses the release commit's message and links to the changes since the preceding beta.
+
 If publication fails after every package job passes, run **Beta releases** again with that run's ID in `artifact_run_id`. The release workflow uses the repository's `BETA_TAG_PUSH_KEY` deploy key for missing tags, including commits with older workflow files. Forks can use GitHub's workflow token or push the matching tags before publishing.
 
 ## License and credits

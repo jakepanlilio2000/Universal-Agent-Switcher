@@ -28,26 +28,21 @@ QString DefaultPaths::defaultVsCodeDir()
 {
     const QString home = QDir::homePath();
 #ifdef Q_OS_WIN
-    const QString codeDir = home + QStringLiteral("/AppData/Roaming/Code");
-    if (QDir(codeDir + QStringLiteral("/User/globalStorage")).exists() || QDir(codeDir).exists()) {
-        return QDir::toNativeSeparators(codeDir);
-    }
-    const QString insidersDir = home + QStringLiteral("/AppData/Roaming/Code - Insiders");
-    if (QDir(insidersDir).exists()) {
-        return QDir::toNativeSeparators(insidersDir);
-    }
-    return QDir::toNativeSeparators(codeDir);
+    const QDir config(qEnvironmentVariable("APPDATA", home + QStringLiteral("/AppData/Roaming")));
+#elif defined(Q_OS_MACOS)
+    const QDir config(home + QStringLiteral("/Library/Application Support"));
 #else
-    const QString codeDir = home + QStringLiteral("/.config/Code");
-    if (QDir(codeDir + QStringLiteral("/User/globalStorage")).exists() || QDir(codeDir).exists()) {
+    const QDir config(qEnvironmentVariable("XDG_CONFIG_HOME", home + QStringLiteral("/.config")));
+#endif
+    const QString codeDir = config.filePath(QStringLiteral("Code"));
+    const QString insidersDir = config.filePath(QStringLiteral("Code - Insiders"));
+    if (QDir(codeDir).exists()) {
         return QDir::toNativeSeparators(codeDir);
     }
-    const QString insidersDir = home + QStringLiteral("/.config/Code - Insiders");
     if (QDir(insidersDir).exists()) {
         return QDir::toNativeSeparators(insidersDir);
     }
     return QDir::toNativeSeparators(codeDir);
-#endif
 }
 
 QString DefaultPaths::defaultCliHome(int accountIndex)

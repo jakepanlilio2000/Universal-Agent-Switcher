@@ -1,7 +1,12 @@
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QIcon>
+#include <QStandardPaths>
+#include <QThread>
 #include <memory>
 #include "core/QuotaStore.hpp"
 #include "ui/dashboard/TrayMonitorWindow.hpp"
@@ -15,14 +20,43 @@ int main(int argc, char *argv[])
     app.setApplicationVersion(QStringLiteral(UNIVERSAL_AGENT_VERSION));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app_icon.png")));
 
-    const QString serverName = QStringLiteral("GeminiQuotaTray_SingleInstance_Server");
+    const QString legacyServerName = QStringLiteral("GeminiQuotaTray_SingleInstance_Server");
+#ifdef Q_OS_UNIX
+    const auto userId = QCryptographicHash::hash(QDir::homePath().toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    const QString serverName = legacyServerName + QLatin1Char('_') + QString::fromLatin1(userId);
+#else
+    const QString serverName = legacyServerName;
+#endif
 
-    QLocalSocket socket;
-    socket.connectToServer(serverName);
-    if (socket.waitForConnected(500)) {
+    const auto notifyExistingInstance = [](const QString &name) {
+        QLocalSocket socket;
+        socket.connectToServer(name);
+        if (!socket.waitForConnected(100)) {
+            return false;
+        }
         socket.write("SHOW\n");
         socket.flush();
-        socket.waitForBytesWritten(500);
+        socket.waitForBytesWritten(100);
+        return true;
+    };
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dataDir.isEmpty() || !QDir().mkpath(dataDir)) {
+        qCritical("Could not create the Universal Agent Switcher data directory.");
+        return 1;
+    }
+    QLockFile instanceLock(QDir(dataDir).filePath(QStringLiteral("instance.lock")));
+    instanceLock.setStaleLockTime(0);
+    if (!instanceLock.tryLock()) {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (notifyExistingInstance(serverName)) {
+                return 0;
+            }
+            QThread::msleep(50);
+        }
+        qCritical("Could not contact the running Universal Agent Switcher instance.");
+        return 1;
+    }
+    if (notifyExistingInstance(serverName) || (legacyServerName != serverName && notifyExistingInstance(legacyServerName))) {
         return 0;
     }
 
@@ -34,6 +68,10 @@ int main(int argc, char *argv[])
     }
 
     auto store = std::make_shared<QuotaStore>();
+    if (!store->initialize()) {
+        qCritical("Could not open the Universal Agent Switcher quota database.");
+        return 1;
+    }
     TrayMonitorWindow trayMonitor(store);
 
     QString startHidden;

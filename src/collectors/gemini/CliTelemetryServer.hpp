@@ -48,7 +48,7 @@ public:
     uint16_t serverPort() const;
 
 signals:
-    void eventIngested(const QString &accountEmail, const QString &model, bool hitQuotaWall);
+    void usageUpdated();
 
 private slots:
     void handleNewConnection();
@@ -57,7 +57,8 @@ private slots:
 
 private:
     void processHttpRequest(QTcpSocket *socket, const QByteArray &requestData);
-    QString resolveEmailForEvent(const OtlpTelemetryEvent &event);
+    static QString resolveEmailForEvent(const OtlpTelemetryEvent &event, const QString &profile,
+                                        const std::vector<ProfileSnapshot> &snapshots);
 
     std::shared_ptr<QuotaStore> m_store;
     uint16_t m_port{4318};

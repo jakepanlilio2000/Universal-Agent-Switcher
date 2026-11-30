@@ -29,12 +29,6 @@ struct ProfileRowItem {
     QString originalEmail;
     QString provider{QStringLiteral("gemini")};
     QString providerAccountId;
-    QString accountStructure;
-    QString workspaceName;
-    QString syncState{QStringLiteral("no_data")};
-    QString detectedTier;
-    int64_t lastSyncedEpoch{0};
-    QString syncError;
     bool edited{false};
 };
 

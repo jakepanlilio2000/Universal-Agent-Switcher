@@ -3204,6 +3204,7 @@ bool AntigravityPollerWorker::probeUserStatusParallel(const std::vector<std::pai
             request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
             request.setRawHeader("X-Codeium-Csrf-Token", csrfToken.toUtf8());
             request.setRawHeader("Connect-Protocol-Version", "1");
+            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
             if (scheme == QStringLiteral("https")) {
                 QSslConfiguration sslConf = QSslConfiguration::defaultConfiguration();
@@ -3286,6 +3287,7 @@ bool AntigravityPollerWorker::executeConnectRpc(const QString &scheme,
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("X-Codeium-Csrf-Token", csrfToken.toUtf8());
     request.setRawHeader("Connect-Protocol-Version", "1");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
     if (scheme == QStringLiteral("https")) {
         QSslConfiguration sslConf = QSslConfiguration::defaultConfiguration();
@@ -3319,7 +3321,7 @@ bool AntigravityPollerWorker::executeConnectRpc(const QString &scheme,
     }
 
     bool success = false;
-    if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
+    if (reply->isFinished() && reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300) {
         responseBody = reply->readAll();
         success = true;
     }

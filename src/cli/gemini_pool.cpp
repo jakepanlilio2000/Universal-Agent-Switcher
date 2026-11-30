@@ -1,9 +1,68 @@
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QTextStream>
 #include "core/QuotaStore.hpp"
 #include "core/IdeLauncher.hpp"
 #include "collectors/gemini/CliTelemetryServer.hpp"
+
+namespace {
+
+QString geminiRuntimeHome(const QString &configuredPath)
+{
+    const QDir configured(configuredPath);
+    const QDir nested(configured.filePath(QStringLiteral(".gemini")));
+    if (configured.dirName() == QStringLiteral(".gemini") &&
+        (configured.exists(QStringLiteral("oauth_creds.json")) ||
+         (!nested.exists(QStringLiteral("oauth_creds.json")) && !nested.exists(QStringLiteral("settings.json"))))) {
+        return QFileInfo(configured.absolutePath()).absolutePath();
+    }
+    return configured.absolutePath();
+}
+
+QString geminiExecutable(QStringList &arguments)
+{
+#ifdef Q_OS_WIN
+    const auto native = QStandardPaths::findExecutable(QStringLiteral("gemini.exe"));
+    if (!native.isEmpty()) {
+        return native;
+    }
+    const auto shim = QStandardPaths::findExecutable(QStringLiteral("gemini.cmd"));
+    if (shim.isEmpty()) {
+        return {};
+    }
+    const QDir npmBin(QFileInfo(shim).absolutePath());
+    const QDir package(npmBin.filePath(QStringLiteral("node_modules/@google/gemini-cli")));
+    QFile manifest(package.filePath(QStringLiteral("package.json")));
+    if (!manifest.open(QIODevice::ReadOnly) || manifest.size() > 65536) {
+        return {};
+    }
+    const auto bin = QJsonDocument::fromJson(manifest.readAll()).object().value(QStringLiteral("bin"));
+    const QString entry = bin.isString() ? bin.toString() : bin.toObject().value(QStringLiteral("gemini")).toString();
+    const QFileInfo scriptInfo(package.filePath(entry));
+    const auto script = scriptInfo.canonicalFilePath();
+    if (entry.isEmpty() || !scriptInfo.isFile() ||
+        !script.startsWith(package.canonicalPath() + QLatin1Char('/'), Qt::CaseInsensitive)) {
+        return {};
+    }
+    arguments.prepend(script);
+    const QFileInfo bundledNode(npmBin.filePath(QStringLiteral("node.exe")));
+    if (bundledNode.isFile() && bundledNode.isExecutable()) {
+        return bundledNode.absoluteFilePath();
+    }
+    return QStandardPaths::findExecutable(QStringLiteral("node.exe"));
+#else
+    Q_UNUSED(arguments);
+    return QStandardPaths::findExecutable(QStringLiteral("gemini"));
+#endif
+}
+
+}
 
 int main(int argc, char *argv[])
 {
@@ -12,11 +71,14 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
 
     const auto arguments = app.arguments();
-    const bool isStatusRequest = arguments.contains(QStringLiteral("--status")) ||
-                                arguments.contains(QStringLiteral("-s"));
-    const int switchIndex = arguments.indexOf(QStringLiteral("--switch"));
+    const auto command = arguments.value(1);
+    const bool isStatusRequest = command == QStringLiteral("--status") || command == QStringLiteral("-s");
 
     auto store = std::make_shared<QuotaStore>();
+    if (!store->initialize()) {
+        QTextStream(stderr) << "Could not open the quota database.\n";
+        return 1;
+    }
     const auto snapshots = store->load_snapshots();
 
     if (isStatusRequest) {
@@ -32,13 +94,13 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    if (switchIndex != -1) {
+    if (command == QStringLiteral("--switch")) {
         const bool useApp = arguments.contains(QStringLiteral("--app"));
         const bool useIde = arguments.contains(QStringLiteral("--ide"));
         const bool useVsCode = arguments.contains(QStringLiteral("--vscode"));
 
         QString targetArg;
-        for (int i = switchIndex + 1; i < arguments.size(); ++i) {
+        for (int i = 2; i < arguments.size(); ++i) {
             const QString candidate = arguments[i].trimmed();
             if (!candidate.startsWith(QStringLiteral("--"))) {
                 targetArg = candidate;
@@ -49,13 +111,10 @@ int main(int argc, char *argv[])
         AntigravitySurface surface = IdeLauncher::defaultPreferredSurface();
         if (useApp) {
             surface = AntigravitySurface::App;
-            store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(surface));
         } else if (useIde) {
             surface = AntigravitySurface::Ide;
-            store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(surface));
         } else if (useVsCode) {
             surface = AntigravitySurface::VsCode;
-            store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(surface));
         } else {
             QString savedSurface;
             if (store->get_setting(QStringLiteral("preferred_surface"), savedSurface)) {
@@ -67,21 +126,21 @@ int main(int argc, char *argv[])
         if (targetArg.isEmpty() || targetArg.compare(QStringLiteral("best"), Qt::CaseInsensitive) == 0) {
             QString currentLiveEmail;
             for (const auto &snap : snapshots) {
-                if (snap.syncState == QStringLiteral("active")) {
+                if (!snap.isCodex() && snap.syncState == QStringLiteral("active")) {
                     currentLiveEmail = snap.accountEmail;
                     break;
                 }
             }
-            target = IdeLauncher::selectBestIdeProfile(snapshots, currentLiveEmail);
+            target = IdeLauncher::selectBestIdeProfile(snapshots, currentLiveEmail, QStringLiteral("gemini"));
             if (!target.has_value()) {
                 QTextStream err(stderr);
-                err << QStringLiteral("All profiles are currently on cooldown.\n");
+                err << QStringLiteral("No Gemini profile is available to switch to.\n");
                 return 1;
             }
         } else {
             for (const auto &snap : snapshots) {
-                if (snap.accountEmail.compare(targetArg, Qt::CaseInsensitive) == 0 ||
-                    snap.label.compare(targetArg, Qt::CaseInsensitive) == 0) {
+                if (!snap.isCodex() && (snap.accountEmail.compare(targetArg, Qt::CaseInsensitive) == 0 ||
+                    snap.label.compare(targetArg, Qt::CaseInsensitive) == 0)) {
                     target = snap;
                     break;
                 }
@@ -107,6 +166,10 @@ int main(int argc, char *argv[])
         const QString displayLabel = target->label.trimmed().isEmpty()
             ? target->accountEmail
             : target->label.trimmed();
+        if ((useApp || useIde || useVsCode) &&
+            !store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(surface))) {
+            QTextStream(stderr) << "Could not save the preferred Gemini app.\n";
+        }
         QTextStream out(stdout);
         if (res.action == SwitchAction::FocusedExisting) {
             out << QStringLiteral("Focused %1. Sign in as %2 (%3) in its account menu.\n")
@@ -121,27 +184,30 @@ int main(int argc, char *argv[])
     const auto selected = ProfileSelector::selectOptimalProfile(snapshots);
     if (!selected.has_value()) {
         QTextStream err(stderr);
-        err << QStringLiteral("All configured profiles have reached their daily limit or encountered a quota pause for today.\n");
+        err << QStringLiteral("No Gemini CLI profile with a configured home folder and available quota was found.\n");
         return 1;
     }
 
-    qputenv("GEMINI_CLI_HOME", selected->geminiCliHome.toUtf8());
+    qputenv("GEMINI_CLI_HOME", geminiRuntimeHome(selected->geminiCliHome).toUtf8());
     qputenv("GEMINI_TELEMETRY_ENABLED", "true");
     qputenv("GEMINI_TELEMETRY_TARGET", "local");
     qputenv("GEMINI_TELEMETRY_OTLP_ENDPOINT", "http://127.0.0.1:4318");
     qputenv("GEMINI_TELEMETRY_OTLP_PROTOCOL", "http");
-    qputenv("GEMINI_TELEMETRY_TRACES_ENABLED", "true");
+    qputenv("GEMINI_TELEMETRY_LOG_PROMPTS", "false");
+    qputenv("GEMINI_TELEMETRY_OTLP_HEADERS", QByteArray("x-uas-profile=") +
+            selected->accountEmail.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 
-    QStringList forwardedArgs;
-    for (int i = 1; i < arguments.size(); ++i) {
-        if (arguments[i] != QStringLiteral("--status") && arguments[i] != QStringLiteral("-s")) {
-            forwardedArgs.append(arguments[i]);
-        }
+    auto forwardedArgs = arguments.mid(command == QStringLiteral("--") ? 2 : 1);
+    const auto executable = geminiExecutable(forwardedArgs);
+    if (executable.isEmpty()) {
+        QTextStream(stderr) << "Could not locate Gemini CLI and its runtime on PATH.\n";
+        return 1;
     }
 
     QProcess process;
     process.setProcessChannelMode(QProcess::ForwardedChannels);
-    process.start(QStringLiteral("gemini"), forwardedArgs);
+    process.setInputChannelMode(QProcess::ForwardedInputChannel);
+    process.start(executable, forwardedArgs);
 
     if (!process.waitForStarted(3000)) {
         QTextStream err(stderr);
@@ -149,6 +215,8 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    process.waitForFinished(-1);
-    return process.exitCode();
+    if (process.state() != QProcess::NotRunning && !process.waitForFinished(-1)) {
+        return 1;
+    }
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : 1;
 }

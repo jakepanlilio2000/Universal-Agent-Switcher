@@ -33,10 +33,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $ignored = '^(\.github/(workflows|scripts)|docs?|documentation)/|(^|/)(readme|changelog|license|notice|authors)(\.[^/]*)?$|\.(md|markdown|rst|adoc|asciidoc)$'
           $pending = [System.Collections.Generic.List[object]]::new()
           $number = 0
           $tags = @(git tag --list 'v0.1.0-beta*')
+          $published = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
+          $previousTag = ''
           foreach ($commit in (git rev-list --first-parent --reverse HEAD)) {
             $paths = @(git diff-tree --root --first-parent -m --no-commit-id --name-only --no-renames -r $commit)
             if (-not ($paths -notmatch $ignored)) { continue }
@@ -47,10 +50,13 @@ jobs:
               if ((git rev-list -n 1 $tag) -ne $commit) {
                 throw "$tag already points to a different commit."
               }
-              $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft --jq 'select(.isDraft | not) | .tagName' 2>$null
-              if ($LASTEXITCODE -eq 0 -and $published -eq $tag) { continue }
+            } elseif ($tag -in $published) {
+              throw "The published release $tag is missing its tag."
             }
-            $pending.Add(@{ commit = $commit; version = $version; tag = $tag })
+            if ($tag -notin $published) {
+              $pending.Add(@{ commit = $commit; version = $version; tag = $tag; previousTag = $previousTag })
+            }
+            $previousTag = $tag
           }
           "versions=$(ConvertTo-Json -Compress -InputObject $pending.ToArray())" >> $env:GITHUB_OUTPUT
 
@@ -321,14 +327,25 @@ jobs:
             foreach ($file in $packages) {
               if (!(Test-Path -LiteralPath $file)) { throw "Missing release asset $file" }
             }
+            $changelog = "$prefix-changelog.md"
+            $subject = git show -s --format=%s $beta.commit
+            $details = (git show -s --format=%b $beta.commit) -join "`n"
+            $notes = @("## Changes in $($beta.tag)", '', "- $subject")
+            if ($details.Trim()) { $notes += @('', $details.Trim()) }
+            $repoUrl = "https://github.com/$env:GITHUB_REPOSITORY"
+            if ($beta.previousTag) {
+              $notes += @('', "[Compare with $($beta.previousTag)]($repoUrl/compare/$($beta.previousTag)...$($beta.tag))")
+            }
+            $notes | Set-Content -LiteralPath $changelog -Encoding utf8
+            $packages += $changelog
             $draft = & {
               $PSNativeCommandUseErrorActionPreference = $false
               gh release view $beta.tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
             }
             if ($draft -eq 'true') {
               gh release upload $beta.tag @packages --repo $env:GITHUB_REPOSITORY --clobber
-              gh release edit $beta.tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease --latest=false
+              gh release edit $beta.tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease --latest=false --notes-file $changelog
             } else {
-              gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --verify-tag --title "Universal Agent Switcher $($beta.version)" --generate-notes --prerelease --latest=false
+              gh release create $beta.tag @packages --repo $env:GITHUB_REPOSITORY --verify-tag --title "Universal Agent Switcher $($beta.version)" --notes-file $changelog --prerelease --latest=false
             }
           }

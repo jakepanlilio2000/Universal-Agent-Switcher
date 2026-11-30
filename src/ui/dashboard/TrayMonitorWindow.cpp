@@ -27,7 +27,6 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QScreen>
-#include <QStandardPaths>
 #include <QCursor>
 #include <QProcess>
 #include <QScrollArea>
@@ -83,7 +82,7 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
         reloadQuotas();
     });
     connect(m_poller.get(), &AntigravityPoller::remote_ssh_status_changed, this, &TrayMonitorWindow::onRemoteSshStatusChanged);
-    connect(m_telemetryServer.get(), &CliTelemetryServer::eventIngested, this, &TrayMonitorWindow::reloadQuotas);
+    connect(m_telemetryServer.get(), &CliTelemetryServer::usageUpdated, this, &TrayMonitorWindow::reloadQuotas);
 
     connect(&m_chromaTimer, &QTimer::timeout, this, [this]() {
         m_chromaPhase = std::fmod(m_chromaPhase + 2.2, 360.0);
@@ -99,7 +98,10 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
     connect(&m_refreshTimer, &QTimer::timeout, this, &TrayMonitorWindow::reloadQuotas);
     if (enableBackgroundCollectors) {
         m_poller->start();
-        m_telemetryServer->start();
+        if (!m_telemetryServer->start()) {
+            showActivityBanner(QStringLiteral("Gemini CLI usage tracking could not start. Port 4318 is unavailable."),
+                               QStringLiteral("warning"), 7000);
+        }
         m_refreshTimer.start(2000);
     }
 
@@ -1438,37 +1440,24 @@ void TrayMonitorWindow::launchBestCli()
         return;
     }
 
-    const auto snapshots = m_store->load_snapshots();
-    const auto optimal = ProfileSelector::selectOptimalProfile(snapshots);
-
-    if (!optimal.has_value()) {
+    if (!ProfileSelector::selectOptimalProfile(m_store->load_snapshots())) {
+        showWidget();
+        showActivityBanner(QStringLiteral("No Gemini CLI account has a configured home folder and available quota."),
+                           QStringLiteral("warning"), 5000);
         return;
     }
 
 #ifdef Q_OS_WIN
-    const QString homeDir = optimal->geminiCliHome;
-    const QString cmdText = QStringLiteral(
-        "set GEMINI_CLI_HOME=%1 && "
-        "set GEMINI_TELEMETRY_ENABLED=true && "
-        "set GEMINI_TELEMETRY_TARGET=local && "
-        "set GEMINI_TELEMETRY_OTLP_ENDPOINT=http://127.0.0.1:4318 && "
-        "set GEMINI_TELEMETRY_OTLP_PROTOCOL=http && "
-        "set GEMINI_TELEMETRY_TRACES_ENABLED=true && "
-        "title Gemini CLI [%2] && echo Connected to profile: %2 && echo."
-    )
-        .arg(homeDir)
-        .arg(optimal->label);
-
-    QProcess::startDetached(QStringLiteral("cmd.exe"), QStringList() << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("Gemini CLI") << QStringLiteral("cmd.exe") << QStringLiteral("/k") << cmdText);
+    const auto filename = QStringLiteral("gemini-pool.exe");
 #else
-    const QString cli = QStandardPaths::findExecutable(QStringLiteral("gemini"));
-    if (!IdeLauncher::launchAgentTerminal(cli, {}, QStringLiteral("GEMINI_CLI_HOME"), optimal->geminiCliHome)) {
+    const auto filename = QStringLiteral("gemini-pool");
+#endif
+    const auto cli = QDir(QCoreApplication::applicationDirPath()).filePath(filename);
+    if (!QFileInfo(cli).isExecutable() || !IdeLauncher::launchAgentTerminal(cli, {})) {
         showWidget();
-        showActivityBanner(cli.isEmpty() ? QStringLiteral("Gemini CLI was not found on PATH.")
-                                        : QStringLiteral("Could not open Gemini CLI in a terminal."),
+        showActivityBanner(QStringLiteral("Could not open the bundled Gemini CLI launcher in a terminal."),
                            QStringLiteral("warning"), 5000);
     }
-#endif
 }
 
 void TrayMonitorWindow::showActivityBanner(const QString &text, const QString &kind, int timeoutMs)
@@ -2141,14 +2130,12 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
         aid = existing->providerAccountId;
     }
 
-    if (isCodex) {
-        m_store->dismiss_codex_account(accountEmail, aid);
-        CodexUsageClient::removeCachedProfileDir(aid);
-    }
-
-    if (!m_store->delete_profile(accountEmail)) {
+    if ((isCodex && !m_store->dismiss_codex_account(accountEmail, aid)) || !m_store->delete_profile(accountEmail)) {
         showActivityBanner(QStringLiteral("Could not remove this account."), QStringLiteral("error"), 5000);
         return;
+    }
+    if (isCodex) {
+        CodexUsageClient::removeCachedProfileDir(aid);
     }
     if (m_settingsDialog && m_settingsDialog->isVisible()) {
         m_settingsDialog->reloadFromStore();

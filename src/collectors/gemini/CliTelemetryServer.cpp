@@ -7,9 +7,15 @@
 #include <QJsonValue>
 #include <QDateTime>
 #include <QTextStream>
+#include <QTimer>
 #include <algorithm>
+#include <limits>
 
 namespace {
+
+constexpr qsizetype maxHeaderSize = 16 * 1024;
+constexpr qsizetype maxBodySize = 2 * 1024 * 1024;
+constexpr qsizetype maxRequestSize = maxHeaderSize + maxBodySize + 4;
 
 QString extractAttributeString(const QJsonArray &attrs, const QString &key)
 {
@@ -42,12 +48,11 @@ int extractAttributeInt(const QJsonArray &attrs, const QString &key)
             const QJsonValue valField = obj.value(QStringLiteral("value"));
             if (valField.isObject()) {
                 const QJsonObject valObj = valField.toObject();
-                if (valObj.contains(QStringLiteral("intValue"))) {
-                    return valObj.value(QStringLiteral("intValue")).toInteger();
-                }
-                if (valObj.contains(QStringLiteral("asInt"))) {
-                    return valObj.value(QStringLiteral("asInt")).toInteger();
-                }
+                const auto value = valObj.contains(QStringLiteral("intValue"))
+                    ? valObj.value(QStringLiteral("intValue")) : valObj.value(QStringLiteral("asInt"));
+                const auto n = value.isString() ? value.toString().toLongLong() :
+                    (value.isUndefined() ? valObj.value(QStringLiteral("stringValue")).toString().toLongLong() : value.toInteger());
+                return static_cast<int>(std::clamp<qint64>(n, 0, std::numeric_limits<int>::max()));
             }
             if (valField.isDouble()) {
                 return valField.toInt();
@@ -91,84 +96,8 @@ std::vector<OtlpTelemetryEvent> OtlpTelemetryParser::parseMetricsPayload(const Q
     const QJsonObject root = doc.object();
     const int64_t nowEpoch = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
 
-    if (root.contains(QStringLiteral("resourceMetrics"))) {
-        const QJsonArray rmArray = root.value(QStringLiteral("resourceMetrics")).toArray();
-        for (const auto &rmVal : rmArray) {
-            if (!rmVal.isObject()) {
-                continue;
-            }
-            const QJsonObject rmObj = rmVal.toObject();
-            const QJsonObject resObj = rmObj.value(QStringLiteral("resource")).toObject();
-            const QJsonArray resAttrs = resObj.value(QStringLiteral("attributes")).toArray();
-
-            QString home = extractAttributeString(resAttrs, QStringLiteral("gemini.cli.home"));
-            if (home.isEmpty()) {
-                home = extractAttributeString(resAttrs, QStringLiteral("gemini_cli_home"));
-            }
-            QString email = extractAttributeString(resAttrs, QStringLiteral("account.email"));
-            if (email.isEmpty()) {
-                email = extractAttributeString(resAttrs, QStringLiteral("account_email"));
-            }
-
-            const QJsonArray smArray = rmObj.value(QStringLiteral("scopeMetrics")).toArray();
-            for (const auto &smVal : smArray) {
-                if (!smVal.isObject()) {
-                    continue;
-                }
-                const QJsonObject smObj = smVal.toObject();
-                const QJsonArray metricsArray = smObj.value(QStringLiteral("metrics")).toArray();
-
-                for (const auto &metricVal : metricsArray) {
-                    if (!metricVal.isObject()) {
-                        continue;
-                    }
-                    const QJsonObject metricObj = metricVal.toObject();
-                    const QString metricName = metricObj.value(QStringLiteral("name")).toString();
-
-                    QJsonArray dataPoints;
-                    if (metricObj.contains(QStringLiteral("sum"))) {
-                        dataPoints = metricObj.value(QStringLiteral("sum")).toObject().value(QStringLiteral("dataPoints")).toArray();
-                    } else if (metricObj.contains(QStringLiteral("gauge"))) {
-                        dataPoints = metricObj.value(QStringLiteral("gauge")).toObject().value(QStringLiteral("dataPoints")).toArray();
-                    } else if (metricObj.contains(QStringLiteral("dataPoints"))) {
-                        dataPoints = metricObj.value(QStringLiteral("dataPoints")).toArray();
-                    }
-
-                    for (const auto &dpVal : dataPoints) {
-                        if (!dpVal.isObject()) {
-                            continue;
-                        }
-                        const QJsonObject dpObj = dpVal.toObject();
-                        const QJsonArray dpAttrs = dpObj.value(QStringLiteral("attributes")).toArray();
-
-                        QString model = extractAttributeString(dpAttrs, QStringLiteral("model"));
-                        if (model.isEmpty()) {
-                            model = extractAttributeString(dpAttrs, QStringLiteral("model_name"));
-                        }
-                        if (model.isEmpty()) {
-                            model = QStringLiteral("gemini-2.5-pro");
-                        }
-
-                        int promptTokens = extractAttributeInt(dpAttrs, QStringLiteral("prompt_tokens"));
-                        int outputTokens = extractAttributeInt(dpAttrs, QStringLiteral("output_tokens"));
-                        int statusCode = extractAttributeInt(dpAttrs, QStringLiteral("response_status_code"));
-
-                        if (promptTokens == 0 && outputTokens == 0) {
-                            if (metricName.contains(QStringLiteral("token.usage"))) {
-                                promptTokens = dpObj.value(QStringLiteral("asInt")).toInt(100);
-                            }
-                        }
-
-                        bool hitWall = (statusCode == 429) || extractAttributeBool(dpAttrs, QStringLiteral("hit_quota_wall"));
-
-                        events.push_back({email, home, model, promptTokens, outputTokens, hitWall, nowEpoch});
-                    }
-                }
-            }
-        }
-    }
-
-    if (events.empty() && (root.contains(QStringLiteral("account_email")) || root.contains(QStringLiteral("gemini_cli_home")))) {
+    // API logs carry individual requests. Periodic metrics would count them again.
+    if (root.contains(QStringLiteral("account_email")) || root.contains(QStringLiteral("gemini_cli_home"))) {
         OtlpTelemetryEvent ev;
         ev.accountEmail = root.value(QStringLiteral("account_email")).toString();
         ev.geminiCliHome = root.value(QStringLiteral("gemini_cli_home")).toString();
@@ -234,22 +163,16 @@ std::vector<OtlpTelemetryEvent> OtlpTelemetryParser::parseLogsPayload(const QByt
                         model = QStringLiteral("gemini-2.5-pro");
                     }
 
-                    QString body;
-                    const QJsonValue bodyVal = recObj.value(QStringLiteral("body"));
-                    if (bodyVal.isObject()) {
-                        body = bodyVal.toObject().value(QStringLiteral("stringValue")).toString();
-                    } else if (bodyVal.isString()) {
-                        body = bodyVal.toString();
+                    const auto event = extractAttributeString(logAttrs, QStringLiteral("event.name"));
+                    const auto status = extractAttributeInt(logAttrs, QStringLiteral("status_code"));
+                    const bool hitWall = status == 429 || extractAttributeBool(logAttrs, QStringLiteral("hit_quota_wall"));
+                    if (event != QStringLiteral("gemini_cli.api_response") && event != QStringLiteral("api_response") &&
+                        event != QStringLiteral("gemini_cli.api_error") && event != QStringLiteral("api_error") && !hitWall) {
+                        continue;
                     }
-
-                    const int statusCode = extractAttributeInt(logAttrs, QStringLiteral("status_code"));
-                    bool hitWall = (statusCode == 429) ||
-                                   extractAttributeBool(logAttrs, QStringLiteral("hit_quota_wall")) ||
-                                   body.contains(QStringLiteral("429")) ||
-                                   body.contains(QStringLiteral("quota"), Qt::CaseInsensitive) ||
-                                   body.contains(QStringLiteral("rate limit"), Qt::CaseInsensitive);
-
-                    events.push_back({email, home, model, 0, 0, hitWall, nowEpoch});
+                    events.push_back({email, home, model,
+                        extractAttributeInt(logAttrs, QStringLiteral("input_token_count")),
+                        extractAttributeInt(logAttrs, QStringLiteral("output_token_count")), hitWall, nowEpoch});
                 }
             }
         }
@@ -272,10 +195,10 @@ std::vector<OtlpTelemetryEvent> OtlpTelemetryParser::parseLogsPayload(const QByt
 
 std::vector<OtlpTelemetryEvent> OtlpTelemetryParser::parseJsonPayload(const QString &path, const QByteArray &jsonBytes)
 {
-    if (path.contains(QStringLiteral("logs"))) {
+    if (path == QStringLiteral("/v1/logs")) {
         return parseLogsPayload(jsonBytes);
     }
-    return parseMetricsPayload(jsonBytes);
+    return path == QStringLiteral("/v1/metrics") ? parseMetricsPayload(jsonBytes) : std::vector<OtlpTelemetryEvent>{};
 }
 
 namespace {
@@ -358,7 +281,7 @@ std::optional<ProfileSnapshot> ProfileSelector::selectOptimalProfile(const std::
 {
     std::vector<ProfileSnapshot> eligible;
     for (const auto &snap : snapshots) {
-        if (!snap.isCodex() &&
+        if (!snap.isCodex() && !snap.geminiCliHome.trimmed().isEmpty() &&
             !snap.hitQuotaWallToday &&
             snap.todayCliRequests < snap.cliDailyCap &&
             !isGeminiPoolExhausted(snap)) {
@@ -479,6 +402,10 @@ void CliTelemetryServer::stop()
         m_server.close();
         m_isListening = false;
     }
+    const auto sockets = m_buffers.keys();
+    for (auto *socket : sockets) {
+        socket->abort();
+    }
 }
 
 bool CliTelemetryServer::isListening() const
@@ -498,8 +425,15 @@ void CliTelemetryServer::handleNewConnection()
         if (!socket) {
             continue;
         }
+        if (m_buffers.size() >= 16) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
 
         m_buffers[socket] = QByteArray();
+        socket->setReadBufferSize(maxRequestSize + 1);
+        QTimer::singleShot(10000, socket, &QTcpSocket::abort);
         connect(socket, &QTcpSocket::readyRead, this, &CliTelemetryServer::handleSocketReadyRead);
         connect(socket, &QTcpSocket::disconnected, this, &CliTelemetryServer::handleSocketDisconnected);
     }
@@ -512,30 +446,55 @@ void CliTelemetryServer::handleSocketReadyRead()
         return;
     }
 
-    m_buffers[socket].append(socket->readAll());
-    const QByteArray &data = m_buffers[socket];
+    auto &data = m_buffers[socket];
+    data.append(socket->read(maxRequestSize + 1 - data.size()));
+    if (data.size() > maxRequestSize) {
+        socket->abort();
+        return;
+    }
 
-    const int headerEndIndex = data.indexOf("\r\n\r\n");
+    const auto headerEndIndex = data.indexOf("\r\n\r\n");
     if (headerEndIndex == -1) {
+        if (data.size() > maxHeaderSize + 3) {
+            socket->abort();
+        }
+        return;
+    }
+    if (headerEndIndex > maxHeaderSize) {
+        socket->abort();
         return;
     }
 
     const QByteArray headerBytes = data.left(headerEndIndex);
-    int contentLength = 0;
+    qsizetype contentLength = -1;
 
     const auto headerLines = headerBytes.split('\n');
     for (const auto &line : headerLines) {
-        const QString lineStr = QString::fromLatin1(line).trimmed();
-        if (lineStr.startsWith(QStringLiteral("Content-Length:"), Qt::CaseInsensitive)) {
-            contentLength = lineStr.mid(15).trimmed().toInt();
-            break;
+        const auto header = line.left(line.indexOf(':')).trimmed().toLower();
+        if (header == "transfer-encoding" || header == "origin") {
+            socket->abort();
+            return;
+        }
+        if (header == "content-length") {
+            bool valid = false;
+            const auto length = line.mid(line.indexOf(':') + 1).trimmed().toLongLong(&valid);
+            if (contentLength != -1 || !valid || length < 0 || length > maxBodySize) {
+                socket->abort();
+                return;
+            }
+            contentLength = static_cast<qsizetype>(length);
         }
     }
+    if (contentLength == -1) {
+        socket->abort();
+        return;
+    }
 
-    const int totalExpectedLength = headerEndIndex + 4 + contentLength;
+    const auto totalExpectedLength = headerEndIndex + 4 + contentLength;
     if (data.length() >= totalExpectedLength) {
-        processHttpRequest(socket, data.left(totalExpectedLength));
+        const auto request = data.left(totalExpectedLength);
         m_buffers.remove(socket);
+        processHttpRequest(socket, request);
     }
 }
 
@@ -550,36 +509,42 @@ void CliTelemetryServer::handleSocketDisconnected()
 
 void CliTelemetryServer::processHttpRequest(QTcpSocket *socket, const QByteArray &requestData)
 {
-    const int headerEndIndex = requestData.indexOf("\r\n\r\n");
-    if (headerEndIndex == -1) {
+    const auto headerEndIndex = requestData.indexOf("\r\n\r\n");
+    const auto headers = requestData.left(headerEndIndex).split('\n');
+    const auto requestParts = headers.constFirst().trimmed().split(' ');
+    if (requestParts.size() != 3 || requestParts[0] != "POST" ||
+        (requestParts[1] != "/v1/logs" && requestParts[1] != "/v1/metrics" && requestParts[1] != "/v1/traces")) {
+        socket->abort();
         return;
     }
 
-    const QString headerText = QString::fromLatin1(requestData.left(headerEndIndex));
-    const QString firstLine = headerText.section(QLatin1Char('\n'), 0, 0).trimmed();
-    const auto requestParts = firstLine.split(QLatin1Char(' '));
-
-    QString path = QStringLiteral("/v1/metrics");
-    if (requestParts.size() >= 2) {
-        path = requestParts[1];
+    QString profile;
+    for (const auto &line : headers) {
+        const auto separator = line.indexOf(':');
+        if (line.left(separator).trimmed().toLower() == "x-uas-profile") {
+            const auto encoded = line.mid(separator + 1).trimmed();
+            profile = QString::fromUtf8(QByteArray::fromBase64(encoded, QByteArray::Base64UrlEncoding |
+                                                                       QByteArray::AbortOnBase64DecodingErrors));
+            if (profile.isEmpty()) {
+                socket->abort();
+                return;
+            }
+            break;
+        }
     }
 
-    const QByteArray bodyData = requestData.mid(headerEndIndex + 4);
-    const auto events = OtlpTelemetryParser::parseJsonPayload(path, bodyData);
-
+    const auto events = OtlpTelemetryParser::parseJsonPayload(QString::fromLatin1(requestParts[1]), requestData.mid(headerEndIndex + 4));
+    const auto snapshots = m_store && !events.empty() ? m_store->load_snapshots() : std::vector<ProfileSnapshot>{};
+    bool changed = false;
     for (const auto &ev : events) {
-        const QString resolvedEmail = resolveEmailForEvent(ev);
-        if (m_store && !resolvedEmail.isEmpty()) {
-            m_store->record_cli_usage(
-                resolvedEmail,
-                ev.model,
-                ev.promptTokens,
-                ev.outputTokens,
-                ev.hitQuotaWall,
-                ev.recordedAtEpoch
-            );
-            emit eventIngested(resolvedEmail, ev.model, ev.hitQuotaWall);
+        const auto email = resolveEmailForEvent(ev, profile, snapshots);
+        if (!email.isEmpty() && m_store->record_cli_usage(email, ev.model, ev.promptTokens, ev.outputTokens,
+                                                          ev.hitQuotaWall, ev.recordedAtEpoch)) {
+            changed = true;
         }
+    }
+    if (changed) {
+        emit usageUpdated();
     }
 
     const QByteArray response = "HTTP/1.1 200 OK\r\n"
@@ -593,36 +558,24 @@ void CliTelemetryServer::processHttpRequest(QTcpSocket *socket, const QByteArray
     socket->disconnectFromHost();
 }
 
-QString CliTelemetryServer::resolveEmailForEvent(const OtlpTelemetryEvent &event)
+QString CliTelemetryServer::resolveEmailForEvent(const OtlpTelemetryEvent &event, const QString &profile,
+                                                const std::vector<ProfileSnapshot> &snapshots)
 {
-    if (!m_store) {
-        return event.accountEmail;
-    }
-
-    const auto snapshots = m_store->load_snapshots();
-    if (!event.accountEmail.isEmpty()) {
-        for (const auto &snap : snapshots) {
-            if (snap.accountEmail.compare(event.accountEmail, Qt::CaseInsensitive) == 0) {
-                return snap.accountEmail;
+    const auto &email = profile.isEmpty() ? event.accountEmail : profile;
+    QString match;
+    for (const auto &snap : snapshots) {
+        if (snap.isCodex()) {
+            continue;
+        }
+        const bool matches = !email.isEmpty()
+            ? snap.accountEmail.compare(email, Qt::CaseInsensitive) == 0
+            : (!event.geminiCliHome.isEmpty() && snap.geminiCliHome == event.geminiCliHome);
+        if (matches) {
+            if (!match.isEmpty()) {
+                return {};
             }
+            match = snap.accountEmail;
         }
     }
-
-    if (!event.geminiCliHome.isEmpty()) {
-        for (const auto &snap : snapshots) {
-            if (snap.geminiCliHome.compare(event.geminiCliHome, Qt::CaseInsensitive) == 0) {
-                return snap.accountEmail;
-            }
-        }
-    }
-
-    if (!event.accountEmail.isEmpty()) {
-        return event.accountEmail;
-    }
-
-    if (!snapshots.empty()) {
-        return snapshots[0].accountEmail;
-    }
-
-    return QString();
+    return match;
 }
