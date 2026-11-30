@@ -38,6 +38,8 @@ jobs:
           $pending = [System.Collections.Generic.List[object]]::new()
           $minor = 1
           $number = 0
+          $stablePatch = 0
+          $msiBuild = 0
           $tags = @(git tag --list 'v0.*')
           $published = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
           $previousTag = ''
@@ -47,16 +49,33 @@ jobs:
             $series = "0.$minor.0"
             $promotion = git show -s --format='%(trailers:key=Stable-Release,valueonly,separator=%x2C)' $commit
             $isStable = ![string]::IsNullOrWhiteSpace($promotion)
+            $compareTag = $previousTag
+            $upgradeTags = @($previousTag | Where-Object { $_ })
             if ($isStable) {
-              if ($promotion -cne $series) { throw "Expected Stable-Release: $series, found $promotion." }
-              $version = $series
-              $msiVersion = $series
-              $minor++
-              $number = 0
+              $version = $promotion
+              if ($promotion -ceq $series) {
+                $msiVersion = $series
+                $minor++
+                $number = 0
+                $stablePatch = 0
+                $msiBuild = 0
+              } else {
+                $nextPatch = "0.$($minor - 1).$($stablePatch + 1)"
+                if ($minor -eq 1 -or $promotion -cne $nextPatch) {
+                  throw "Unexpected Stable-Release: $promotion. Expected $series or the next patch of the last stable release."
+                }
+                $compareTag = "v0.$($minor - 1).$stablePatch"
+                $upgradeTags = @(@($compareTag, $previousTag) | Select-Object -Unique)
+                $stablePatch++
+                # Windows Installer needs to upgrade prereleases that already used earlier build numbers.
+                $msiBuild++
+                $msiVersion = "0.$($minor - 1).$msiBuild"
+              }
             } else {
               $number++
+              $msiBuild++
               $version = "$series-beta$number"
-              $msiVersion = "0.$($minor - 1).$number"
+              $msiVersion = "0.$($minor - 1).$msiBuild"
             }
             $tag = "v$version"
             if ($tag -in $tags) {
@@ -67,7 +86,8 @@ jobs:
               throw "The published release $tag is missing its tag."
             }
             if ($tag -notin $published) {
-              $pending.Add(@{ commit = $commit; version = $version; tag = $tag; previousTag = $previousTag; isStable = $isStable; msiVersion = $msiVersion })
+              $pending.Add(@{ commit = $commit; version = $version; tag = $tag; previousTag = $compareTag
+                             upgradeTags = $upgradeTags; isStable = $isStable; msiVersion = $msiVersion })
             }
             $previousTag = $tag
           }
@@ -197,8 +217,10 @@ jobs:
                 throw 'MSI is missing the SQLite driver or Visual C++ runtime.'
               }
               & "$installedDir/gemini-pool.exe" --status
-              if ($beta.isStable -and $beta.previousTag) {
-                & $installerSmoke -MsiPath $msiPath -Version $beta.msiVersion -PreviousTag $beta.previousTag
+              if ($beta.isStable) {
+                foreach ($upgradeTag in $beta.upgradeTags) {
+                  & $installerSmoke -MsiPath $msiPath -Version $beta.msiVersion -PreviousTag $upgradeTag
+                }
               }
             } else {
               ditto -c -k --sequesterRsrc $bundle "$archive.zip"

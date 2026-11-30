@@ -37,7 +37,7 @@ if (!(Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $shortcut) -o
 }
 Invoke-Msi /x $MsiPath
 
-$previousMsi = Join-Path $env:RUNNER_TEMP 'previous-release.msi'
+$previousMsi = Join-Path $env:RUNNER_TEMP "previous-release-$PreviousTag.msi"
 gh release download $PreviousTag --repo $env:GITHUB_REPOSITORY --pattern '*-windows-x64.msi' --output $previousMsi
 Invoke-Msi /i $previousMsi
 if (@(Get-InstalledVersions).Count -ne 1 -or !(Test-Path -LiteralPath $appPath)) {
@@ -62,4 +62,4 @@ if ((Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $shortcut) -or
     throw 'Uninstall did not remove the installed application and options.'
 }
 
-Write-Output 'Verified default install, beta upgrade, both selected options, and uninstall.'
+Write-Output "Verified default install, upgrade from $PreviousTag, both selected options, and uninstall."
