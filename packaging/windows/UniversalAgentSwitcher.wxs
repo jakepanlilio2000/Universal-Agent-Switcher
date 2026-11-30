@@ -1,0 +1,27 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Universal Agent Switcher"
+           Manufacturer="Universal Agent Switcher contributors"
+           Version="$(var.MsiVersion)"
+           Scope="perMachine"
+           UpgradeCode="985F3114-FA49-42CC-8D1F-EC825342CDFF">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Universal Agent Switcher is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Universal Agent Switcher" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Application" Title="Universal Agent Switcher">
+      <Component Directory="INSTALLFOLDER">
+        <File Id="DesktopApp" Source="$(var.PackageDir)\UniversalAgentSwitcher.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
+                    Name="Universal Agent Switcher" WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+        </File>
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(var.PackageDir)\**">
+        <Exclude Files="$(var.PackageDir)\UniversalAgentSwitcher.exe" />
+      </Files>
+    </Feature>
+  </Package>
+</Wix>
