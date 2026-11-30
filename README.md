@@ -82,6 +82,8 @@ On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --i
 
 [GitHub Actions](https://github.com/jakepanlilio2000/Universal-Agent-Switcher/actions/workflows/beta.yml) builds and checks every platform asset before publishing a beta. Documentation and workflow-only commits leave the beta number unchanged.
 
+If publication fails after every package job passes, run **Beta releases** again with the successful package run's ID in `artifact_run_id`. GitHub may require a maintainer to push the matching beta tags when backfilling commits with older workflow files.
+
 ## License and credits
 
 [MIT License](LICENSE). See the [Qt and third-party notices](docs/third-party/README.md) for the release runtime and its corresponding source.
