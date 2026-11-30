@@ -10,7 +10,7 @@ $productName = 'Universal Agent Switcher'
 $appPath = Join-Path (Join-Path $env:ProgramFiles $productName) 'UniversalAgentSwitcher.exe'
 $desktopFolder = [Environment]::GetFolderPath('CommonDesktopDirectory')
 $shortcut = Join-Path $desktopFolder "$productName.lnk"
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$runKey = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
 
 function Invoke-Msi([string] $Operation, [string] $Path, [string] $Options = '') {
     $logPath = Join-Path $env:RUNNER_TEMP 'installer-smoke.log'
@@ -28,7 +28,7 @@ function Get-InstalledVersions {
 }
 
 function Get-StartupCommand {
-    Get-ItemPropertyValue -LiteralPath $runKey -Name 'GeminiQuotaTray' -ErrorAction SilentlyContinue
+    [Microsoft.Win32.Registry]::GetValue($runKey, 'GeminiQuotaTray', $null)
 }
 
 Invoke-Msi /i $MsiPath
