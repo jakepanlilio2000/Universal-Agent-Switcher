@@ -244,7 +244,6 @@ void TrayMonitorWindow::setupPopupWindow()
 {
     setFixedWidth(dashboardWidth);
     setMinimumHeight(36);
-    applyWindowTheme();
 
     auto *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(12, 12, 12, 12);
@@ -475,13 +474,6 @@ void TrayMonitorWindow::setupPopupWindow()
     m_cardsLayout->setSpacing(5);
 
     m_emptyStateWidget = new QWidget(m_cardsContainer);
-    m_emptyStateWidget->setStyleSheet(QStringLiteral(
-        "QWidget {"
-        "  background-color: #1E202E;"
-        "  border: 1px dashed #334155;"
-        "  border-radius: 7px;"
-        "}"
-    ));
     auto *emptyLayout = new QVBoxLayout(m_emptyStateWidget);
     emptyLayout->setContentsMargins(10, 14, 10, 14);
     emptyLayout->setSpacing(6);
@@ -490,7 +482,6 @@ void TrayMonitorWindow::setupPopupWindow()
     m_emptyStateText = new QLabel(m_emptyStateWidget);
     m_emptyStateText->setAlignment(Qt::AlignCenter);
     m_emptyStateText->setWordWrap(true);
-    m_emptyStateText->setStyleSheet(QStringLiteral("font-size: 13px; color: #D0D7E6; border: none; background: transparent;"));
     emptyLayout->addWidget(m_emptyStateText);
 
     m_cardsLayout->addWidget(m_emptyStateWidget);

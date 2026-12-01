@@ -399,6 +399,9 @@ void ProfileSettingsDialog::setupUi()
     }
     addFolder(codex, QStringLiteral("Codex profiles"), DefaultPaths::codexProfilesRootDir());
     addFolder(claude, QStringLiteral("Claude Code profiles"), DefaultPaths::claudeProfilesRootDir());
+    for (auto *page : {gemini, codex, claude}) {
+        page->addStretch();
+    }
 
     auto *trackers = addPage(QStringLiteral("Reset trackers"),
                              QStringLiteral("Show public reset announcements on the dashboard. These are separate from your account quota countdowns."));

@@ -42,6 +42,8 @@ jobs:
           $msiBuild = 0
           $tags = @(git tag --list 'v0.*')
           $published = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
+          # This unpublished beta crashes on startup. Keep its version number reserved.
+          $withdrawnBetaCommit = '964e145a5aa44a472c6c1c1dc68cee9753716843'
           $previousTag = ''
           foreach ($commit in (git rev-list --first-parent --reverse HEAD)) {
             $paths = @(git diff-tree --root --first-parent -m --no-commit-id --name-only --no-renames -r $commit)
@@ -78,6 +80,9 @@ jobs:
               $msiVersion = "0.$($minor - 1).$msiBuild"
             }
             $tag = "v$version"
+            if ($commit -ceq $withdrawnBetaCommit -and $tag -notin $published) {
+              continue
+            }
             if ($tag -in $tags) {
               if ((git rev-list -n 1 $tag) -ne $commit) {
                 throw "$tag already points to a different commit."
