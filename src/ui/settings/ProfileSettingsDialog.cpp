@@ -119,6 +119,12 @@ void ProfileSettingsDialog::setupUi()
     body->addWidget(pages, 1);
     outer->addLayout(body, 1);
     connect(navigation, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
+    connect(navigation, &QListWidget::itemSelectionChanged, this, [navigation]() {
+        const auto selected = navigation->selectedItems();
+        if (!selected.isEmpty() && navigation->currentItem() != selected.front()) {
+            navigation->setCurrentItem(selected.front());
+        }
+    });
 
     auto addPage = [&](const QString &name, const QString &description) {
         auto *scroll = new QScrollArea(pages);
@@ -286,6 +292,7 @@ void ProfileSettingsDialog::setupUi()
         auto *row = new QHBoxLayout;
         auto *directory = new QLineEdit(path);
         directory->setReadOnly(true);
+        directory->setAccessibleName(label);
         directory->setToolTip(path);
         auto *open = new QPushButton(QStringLiteral("Open folder"));
         open->setAccessibleName(QStringLiteral("Open %1 folder").arg(label));
