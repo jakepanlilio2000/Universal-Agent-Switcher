@@ -73,7 +73,7 @@ Open **Settings → General** to set the refresh interval or enable automatic Co
 
 ### Public reset trackers
 
-All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements in the **All** view and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
+All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements in **Overview** and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
 
 Leave **Custom API URL** blank to use the built-in source, or enter an HTTP or HTTPS endpoint that returns a JSON object with `lastResetAt`, `nextResetAt`, or both. Use ISO 8601 timestamps with a time zone. Optionally return `"resetType": "banked"` and `usableUntil` for a reset users can redeem. The app sends a GET request without account credentials. Automatic tracker refreshes are at least one minute apart.
 
