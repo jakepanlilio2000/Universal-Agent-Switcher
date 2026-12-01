@@ -87,6 +87,9 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
             }
         }
         showActivityBanner(QStringLiteral("Added %1 automatically.").arg(display), QStringLiteral("success"), 4000);
+        if (m_settingsDialog && m_settingsDialog->isVisible()) {
+            m_settingsDialog->syncAccountRows();
+        }
         reloadQuotas();
     });
     connect(m_poller.get(), &AntigravityPoller::remote_ssh_status_changed, this, &TrayMonitorWindow::onRemoteSshStatusChanged);
@@ -666,8 +669,9 @@ void TrayMonitorWindow::updateResetTrackers()
             parts.append(status.loading ? QStringLiteral("Checking…") : QStringLiteral("Waiting for tracker data"));
         }
         const auto attribution = preference.customUrl.isEmpty()
-            ? QStringLiteral("<a style=\"color:#93C5FD\" href=\"%1\">%2</a>")
-                  .arg(source.website.toString(), source.website.host())
+            ? QStringLiteral("<a style=\"color:%1\" href=\"%2\">%3</a>")
+                  .arg(WidgetThemes::paletteForId(m_themeId).light ? QStringLiteral("#1D4ED8") : QStringLiteral("#93C5FD"),
+                       source.website.toString(), source.website.host())
             : QStringLiteral("Custom API");
         label->setText(QStringLiteral("<b>%1</b> · %2<br>%3")
                            .arg(source.label, attribution, parts.join(QStringLiteral(" · "))));
@@ -967,11 +971,11 @@ void TrayMonitorWindow::updateHeaderSummary()
         m_titleLabel->setText(m_collapsedSummaryText.isEmpty()
             ? QStringLiteral("Pool \u00B7 %1/%2 Ready").arg(m_lastReadyCount).arg(m_lastTotalCount)
             : m_collapsedSummaryText);
-        m_titleLabel->setStyleSheet(QStringLiteral("font-size: 11px; font-weight: 700; color: #FFFFFF; border: none; background: transparent;"));
     } else {
         m_titleLabel->setText(appTitle);
-        m_titleLabel->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 700; color: #FFFFFF; border: none; background: transparent;"));
     }
+    m_titleLabel->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: 700; color: %2; border: none; background: transparent;")
+        .arg(m_isCollapsed ? 11 : 17).arg(WidgetThemes::paletteForId(m_themeId).text()));
 }
 
 void TrayMonitorWindow::onTrayIconActivated(QSystemTrayIcon::ActivationReason reason)
@@ -1199,11 +1203,11 @@ void TrayMonitorWindow::updatePinButtonStyle()
             "  font-size: 9px;"
             "  font-weight: 700;"
             "}"
-            "QPushButton#IconControl:hover { background-color: %4; border-color: %5; color: #FFFFFF; }"
+            "QPushButton#IconControl:hover { background-color: %4; border-color: %5; }"
         ).arg(
             palette.buttonBg,
             palette.buttonBorder,
-            mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#94A3B8"),
+            palette.mutedText(),
             palette.buttonHoverBg,
             palette.buttonHoverBorder
         ));
@@ -1472,13 +1476,13 @@ void TrayMonitorWindow::applyWindowTheme()
         "QScrollBar::handle:vertical:hover { background: %4; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
         "QFrame#ResetTrackerPanel { background: %1; border: 1px solid %2; border-radius: 6px; }"
-        "QFrame#ResetTrackerPanel QLabel { color: #D0D7E6; font-size: 11px; border: none; }"
-        "QLabel#ResetTrackerTitle { color: #F1F5F9; font-weight: 700; }"
+        "QFrame#ResetTrackerPanel QLabel { color: %6; font-size: 11px; border: none; }"
+        "QLabel#ResetTrackerTitle { font-weight: 700; }"
         "QPushButton#HeaderAction {"
         "  background-color: %1;"
         "  border: 1px solid %2;"
         "  border-radius: 5px;"
-        "  color: #E2E8F0;"
+        "  color: %6;"
         "  padding: 2px 6px;"
         "  min-height: 26px;"
         "  font-size: 12px;"
@@ -1491,13 +1495,22 @@ void TrayMonitorWindow::applyWindowTheme()
         "  background-color: %1;"
         "  border: 1px solid %2;"
         "  border-radius: 5px;"
-        "  color: #CBD5E1;"
+        "  color: %6;"
         "  padding: 0px;"
         "  font-size: 11px;"
         "  font-weight: 700;"
         "}"
-        "QPushButton#IconControl:hover { background-color: %3; border-color: %4; color: #FFFFFF; }"
-    ).arg(palette.buttonBg, palette.buttonBorder, palette.buttonHoverBg, palette.buttonHoverBorder, palette.primaryButtonCss));
+        "QPushButton#IconControl:hover { background-color: %3; border-color: %4; }"
+    ).arg(palette.buttonBg, palette.buttonBorder, palette.buttonHoverBg, palette.buttonHoverBorder,
+          palette.primaryButtonCss, palette.text()));
+
+    m_emptyStateWidget->setStyleSheet(QStringLiteral("background: %1; border: 1px dashed %2; border-radius: 7px;")
+        .arg(palette.cardBg, palette.cardBorder));
+    m_emptyStateText->setStyleSheet(QStringLiteral("font-size: 13px; color: %1; border: none; background: transparent;")
+        .arg(palette.text()));
+    m_claudeAccounts->setTheme(m_themeId);
+    updateHeaderSummary();
+    updateResetTrackers();
 
     if (m_switchBestBtn) {
         if (palette.monochrome) {
@@ -1664,11 +1677,11 @@ void TrayMonitorWindow::updateProviderFilterStyles(int allCount, int geminiCount
         } else {
             btn->setStyleSheet(QStringLiteral(
                 "QPushButton { background-color: %1; border: 1px solid %2; border-radius: 5px; color: %3; font-size: 12px; font-weight: 600; padding: 2px 5px; }"
-                "QPushButton:hover { background-color: %4; border-color: %5; color: #FFFFFF; }"
+                "QPushButton:hover { background-color: %4; border-color: %5; }"
             ).arg(
                 palette.buttonBg,
                 palette.buttonBorder,
-                mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#94A3B8"),
+                palette.mutedText(),
                 palette.buttonHoverBg,
                 palette.buttonHoverBorder
             ));
@@ -1817,12 +1830,19 @@ void TrayMonitorWindow::startSignInCodexAccount(const QString &hintLabel)
     process->start();
 }
 
-bool TrayMonitorWindow::importCodexLogin(const QString &path)
+bool TrayMonitorWindow::importCodexLogin(const QString &path, QWidget *dialogParent)
 {
     QString error;
     if (!CodexUsageClient::importAuthFile(*m_store, path, error)) {
-        showActivityBanner(error, QStringLiteral("warning"), 8000);
+        if (dialogParent) {
+            QMessageBox::warning(dialogParent, QStringLiteral("Codex sign-in"), error);
+        } else {
+            showActivityBanner(error, QStringLiteral("warning"), 8000);
+        }
         return false;
+    }
+    if (m_settingsDialog && m_settingsDialog->isVisible()) {
+        m_settingsDialog->syncAccountRows();
     }
     setProviderFilter(QStringLiteral("codex"));
     if (m_poller) {
@@ -2061,10 +2081,11 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
             const auto outcome = std::make_shared<Outcome>();
             const auto folder = targetSnap->agUserDir;
             const auto accountId = targetSnap->providerAccountId;
-            auto *worker = QThread::create([outcome, folder, accountId] {
+            const bool force = m_quotaPreferences.forceRestartCodexDesktop;
+            auto *worker = QThread::create([outcome, folder, accountId, force] {
                 outcome->switched = CodexUsageClient::switchActiveCodexProfile(
-                    folder, accountId, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome](QString &error) {
-                        const auto closed = IdeLauncher::closeCodexDesktop(error);
+                    folder, accountId, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome, force](QString &error) {
+                        const auto closed = IdeLauncher::closeCodexDesktop(error, force);
                         outcome->restart = closed.value_or(false);
                         if (QThread::currentThread()->isInterruptionRequested()) {
                             error = QStringLiteral("The Codex account switch was cancelled.");
@@ -2371,6 +2392,13 @@ void TrayMonitorWindow::openSettings()
         connect(m_settingsDialog, &ProfileSettingsDialog::codexSignInRequested, this, [this]() {
             startSignInCodexAccount();
         });
+        connect(m_settingsDialog, &ProfileSettingsDialog::codexImportRequested, this, [this](const QString &path) {
+            importCodexLogin(path, m_settingsDialog);
+        });
+        connect(m_settingsDialog, &ProfileSettingsDialog::accountsDiscovered, this, &TrayMonitorWindow::reloadQuotas);
+        auto *settingsClaude = m_settingsDialog->claudeAccounts();
+        connect(settingsClaude, &ClaudeAccountsWidget::accountsChanged, m_claudeAccounts, &ClaudeAccountsWidget::reloadAccounts);
+        connect(m_claudeAccounts, &ClaudeAccountsWidget::accountsChanged, settingsClaude, &ClaudeAccountsWidget::reloadAccounts);
         connect(m_settingsDialog, &ProfileSettingsDialog::dashboardPositionRequested, this, &TrayMonitorWindow::snapToCorner);
         connect(m_settingsDialog, &ProfileSettingsDialog::resetDashboardPositionRequested, this, &TrayMonitorWindow::resetFloatingPosition);
         connect(m_settingsDialog, &ProfileSettingsDialog::checkRemoteSshRequested,

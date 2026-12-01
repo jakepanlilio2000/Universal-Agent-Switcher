@@ -211,7 +211,8 @@ void ProfileCardWidget::applyCardBaseStylesheet()
     const ThemePalette &palette = WidgetThemes::paletteForId(m_themeId);
     const QString bgColor = m_isLive ? palette.cardLiveBg : palette.cardBg;
     const QString borderColor = m_isLive ? palette.cardLiveStaticBorder : palette.cardBorder;
-    const QString textColor = palette.monochrome ? QStringLiteral("#F4F4F5") : QStringLiteral("#E2E8F0");
+    const QString textColor = palette.text();
+    m_labelTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 14px; color: %1; padding: 0px;").arg(textColor));
     const QString mutedLabelCss = palette.monochrome
         ? QStringLiteral("QWidget#MeterCol QLabel { color: #A1A1AA; }")
         : QString();
@@ -324,13 +325,14 @@ void ProfileCardWidget::updateWindowMeter(const WindowMeterUi &ui, const QuotaWi
         return;
     }
 
-    const bool mono = WidgetThemes::paletteForId(m_themeId).monochrome;
+    const auto &palette = WidgetThemes::paletteForId(m_themeId);
+    const bool mono = palette.monochrome;
 
     if (!win.hasData) {
         ui.valueLabel->setText(QStringLiteral("--"));
         ui.valueLabel->setStyleSheet(QStringLiteral(
             "font-size: 9px; font-weight: 600; color: %1; background: transparent; border: none;"
-        ).arg(mono ? QStringLiteral("#71717A") : QStringLiteral("#64748B")));
+        ).arg(palette.mutedText()));
         ui.progressBar->setValue(0);
         ui.progressBar->setStyleSheet(QStringLiteral(
             "QProgressBar::chunk { background-color: %1; border-radius: 1px; }"
@@ -354,7 +356,7 @@ void ProfileCardWidget::updateWindowMeter(const WindowMeterUi &ui, const QuotaWi
     ui.valueLabel->setText(text);
     ui.valueLabel->setStyleSheet(QStringLiteral(
         "font-size: 9px; font-weight: 600; color: %1; background: transparent; border: none;"
-    ).arg(mono ? QStringLiteral("#F4F4F5") : QStringLiteral("#E2E8F0")));
+    ).arg(palette.text()));
     ui.progressBar->setValue(pct);
 
     QString chunkColor;
@@ -380,7 +382,8 @@ void ProfileCardWidget::updateWindowMeter(const WindowMeterUi &ui, const QuotaWi
 
 void ProfileCardWidget::applyDynamicWidgetStyles()
 {
-    const bool mono = WidgetThemes::paletteForId(m_themeId).monochrome;
+    const auto &palette = WidgetThemes::paletteForId(m_themeId);
+    const bool mono = palette.monochrome;
     const bool isCodex = (m_provider == QStringLiteral("codex"));
 
     if (m_providerBadge) {
@@ -764,7 +767,8 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 void ProfileCardWidget::updateCountdown()
 {
     const int64_t nowSec = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
-    const bool mono = WidgetThemes::paletteForId(m_themeId).monochrome;
+    const auto &palette = WidgetThemes::paletteForId(m_themeId);
+    const bool mono = palette.monochrome;
 
     updateWindowMeter(m_geminiFiveHourUi, m_geminiFiveHour, nowSec);
     updateWindowMeter(m_geminiWeeklyUi, m_geminiWeekly, nowSec);
@@ -811,7 +815,7 @@ void ProfileCardWidget::updateCountdown()
         }
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#F4F4F5") : QStringLiteral("#10B981")));
+            .arg(palette.light ? QStringLiteral("#047857") : (mono ? QStringLiteral("#F4F4F5") : QStringLiteral("#10B981"))));
         m_syncStateLabel->setToolTip(tooltip);
     } else if (m_syncState == QStringLiteral("background")) {
         QString label = QStringLiteral("Background");
@@ -820,7 +824,7 @@ void ProfileCardWidget::updateCountdown()
         }
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#D4D4D8") : QStringLiteral("#60A5FA")));
+            .arg(palette.light ? QStringLiteral("#1D4ED8") : (mono ? QStringLiteral("#D4D4D8") : QStringLiteral("#60A5FA"))));
         m_syncStateLabel->setToolTip(QString());
     } else if (m_syncState == QStringLiteral("idle")) {
         QString label = QStringLiteral("Not active");
@@ -829,7 +833,7 @@ void ProfileCardWidget::updateCountdown()
         }
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#71717A") : QStringLiteral("#94A3B8")));
+            .arg(palette.mutedText()));
         m_syncStateLabel->setToolTip(QStringLiteral("Click Switch to copy this email and open Antigravity or VS Code"));
     } else if (m_syncState == QStringLiteral("sync_error")) {
         QString label = QStringLiteral("Sync error");
@@ -842,7 +846,7 @@ void ProfileCardWidget::updateCountdown()
         }
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#F87171")));
+            .arg(palette.light ? QStringLiteral("#B91C1C") : (mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#F87171"))));
         m_syncStateLabel->setToolTip(m_syncError);
     } else if (m_syncState == QStringLiteral("sign_in_required")) {
         QString label = QStringLiteral("Sign in required");
@@ -855,12 +859,12 @@ void ProfileCardWidget::updateCountdown()
         }
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#F59E0B")));
+            .arg(palette.light ? QStringLiteral("#92400E") : (mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#F59E0B"))));
         m_syncStateLabel->setToolTip(m_syncError);
     } else {
         m_syncStateLabel->setText(QStringLiteral("No data"));
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
-            .arg(mono ? QStringLiteral("#71717A") : QStringLiteral("#94A3B8")));
+            .arg(palette.mutedText()));
         m_syncStateLabel->setToolTip(QString());
     }
 }

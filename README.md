@@ -75,7 +75,11 @@ Open **Settings → General** to set the refresh interval or enable automatic Co
 
 On Windows and macOS, **Restart Codex desktop when I switch accounts** closes the running desktop app during a manual default or desktop switch and reopens it with the selected saved sign-in. The option is off by default. If Codex stays open, quit it and retry the switch.
 
-**Settings → Accounts → Default account folders** shows where saved Codex and Claude Code profiles live and opens each folder in your file manager.
+Enable **Force quit Codex if it stays open** to try a normal quit first, then force quit and reopen Codex if needed. Force quitting can interrupt active work and discard unsaved changes.
+
+**Settings → Accounts** has separate tabs for Gemini, Codex, and Claude Code. Start with the provider's sign-in action. Gemini can scan or add folders manually, Codex can import an existing sign-in, and Claude Code can use your current sign-in. The Codex and Claude Code tabs also open their default profile folders.
+
+Choose from 17 dashboard themes under **Settings → Dashboard**, including Night, Light, Chroma, and Night Chroma.
 
 **Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption.
 

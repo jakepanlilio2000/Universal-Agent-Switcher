@@ -1,6 +1,5 @@
 #include "core/IdeLauncher.hpp"
 
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QThread>
@@ -23,7 +22,7 @@ QString IdeLauncher::findCodexDesktopExecutable()
     return QStandardPaths::findExecutable(QStringLiteral("chatgpt-desktop"));
 }
 
-std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError)
+std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError, bool force)
 {
     @autoreleasepool {
         const auto apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:codexBundleId];
@@ -33,17 +32,28 @@ std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError)
         for (NSRunningApplication *app in apps) {
             [app terminate];
         }
-        QElapsedTimer timer;
-        timer.start();
-        while (timer.elapsed() < 7000 && !QThread::currentThread()->isInterruptionRequested()) {
-            bool running = false;
+        const auto running = [&] {
             for (NSRunningApplication *app in apps) {
-                running |= !app.terminated;
+                if (!app.terminated) {
+                    return true;
+                }
             }
-            if (!running) {
+            return false;
+        };
+        if (waitForCodexDesktopExit(running, 7000)) {
+            return true;
+        }
+        if (force && !QThread::currentThread()->isInterruptionRequested()) {
+            for (NSRunningApplication *app in apps) {
+                if (!app.terminated) {
+                    [app forceTerminate];
+                }
+            }
+            if (waitForCodexDesktopExit(running, 3000)) {
                 return true;
             }
-            QThread::msleep(100);
+            outError = QStringLiteral("Could not force quit Codex desktop. Your current sign-in was kept.");
+            return std::nullopt;
         }
         outError = QStringLiteral("Codex desktop is still open. Quit it to switch accounts.");
         return std::nullopt;

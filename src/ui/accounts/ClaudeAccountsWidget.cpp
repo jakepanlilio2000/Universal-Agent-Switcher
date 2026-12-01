@@ -2,6 +2,7 @@
 #include "core/DefaultPaths.hpp"
 #include "core/IdeLauncher.hpp"
 #include "core/QuotaStore.hpp"
+#include "ui/dashboard/ThemePalette.hpp"
 
 #include <QDir>
 #include <QHeaderView>
@@ -28,22 +29,11 @@ ClaudeAccountsWidget::ClaudeAccountsWidget(std::shared_ptr<QuotaStore> store, QW
     : QWidget(parent), m_store(std::move(store))
 {
     setObjectName(QStringLiteral("ClaudeAccounts"));
-    setStyleSheet(QStringLiteral(
-        "QWidget#ClaudeAccounts { background: #141824; border: 1px solid #30384D; border-radius: 9px; }"
-        "QLabel { color: #D0D7E6; }"
-        "QTreeWidget { background: #10131C; color: #EDF2FC; border: 1px solid #30384D;"
-        " border-radius: 6px; padding: 5px; selection-background-color: #214384; }"
-        "QTreeWidget::item { height: 32px; }"
-        "QTreeWidget::item:selected { background: #214384; color: #FFFFFF; }"
-        "QHeaderView::section { color: #B9C6DD; background: #1C2435; border: 0; padding: 6px; }"
-    ));
-
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(9);
-    auto *title = new QLabel(QStringLiteral("Claude Code accounts"), this);
-    title->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 700; color: #F5F7FB;"));
-    layout->addWidget(title);
+    m_title = new QLabel(QStringLiteral("Claude Code accounts"), this);
+    layout->addWidget(m_title);
 
     auto *add = new QPushButton(QStringLiteral("Sign in to another account"), this);
     add->setObjectName(QStringLiteral("PrimaryAction"));
@@ -93,14 +83,33 @@ ClaudeAccountsWidget::ClaudeAccountsWidget(std::shared_ptr<QuotaStore> store, QW
         m_remove->setEnabled(item);
     });
 
-    QString saved;
-    if (m_store->get_setting(accountsSetting, saved)) {
-        m_accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
-    }
-    refreshList();
+    setTheme(QStringLiteral("slate"));
+    reloadAccounts();
     m_message->setText(m_list->topLevelItemCount() == 0
         ? QStringLiteral("Add your first account to open Claude Code from here.")
         : QStringLiteral("Choose an account to open a new Claude Code session."));
+}
+
+void ClaudeAccountsWidget::setTheme(const QString &themeId)
+{
+    const auto &theme = WidgetThemes::paletteForId(themeId);
+    setStyleSheet(QStringLiteral(
+        "QWidget#ClaudeAccounts { background: %1; border: 1px solid %2; border-radius: 9px; }"
+        "QLabel { color: %3; }"
+        "QTreeWidget { background: %1; color: %3; border: 1px solid %2; border-radius: 6px; padding: 5px; }"
+        "QTreeWidget::item { height: 32px; }"
+        "QTreeWidget::item:selected { background: #214384; color: #FFFFFF; }"
+        "QHeaderView::section { color: %3; background: %4; border: 0; padding: 6px; }")
+        .arg(theme.cardBg, theme.cardBorder, theme.text(), theme.cardLiveBg));
+    m_title->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 700;"));
+}
+
+void ClaudeAccountsWidget::reloadAccounts()
+{
+    QString saved;
+    m_store->get_setting(accountsSetting, saved);
+    m_accounts = QJsonDocument::fromJson(saved.toUtf8()).object();
+    refreshList();
 }
 
 QString ClaudeAccountsWidget::selectedId() const
@@ -142,6 +151,7 @@ bool ClaudeAccountsWidget::save(const QJsonObject &accounts)
     }
     m_accounts = accounts;
     refreshList();
+    emit accountsChanged();
     return true;
 }
 

@@ -1093,7 +1093,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             ? auth.defaultOrgTitle
             : QString();
         const QString label = CodexParser::buildDisplayLabel(structure, wsName, auth.email);
-        const QString savedDir = DefaultPaths::codexProfileDirForAccount(auth.accountId);
+        const QString savedDir = auth.isActiveHome ? DefaultPaths::codexProfileDirForAccount(auth.accountId) : auth.profileDir;
 
         bool newlyInserted = false;
         if (store.upsert_codex_profile(key, label, auth.email, auth.accountId, structure, wsName, savedDir, auth.planType, &newlyInserted)) {

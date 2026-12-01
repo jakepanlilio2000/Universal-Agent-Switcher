@@ -117,7 +117,7 @@ private:
     void applyWindowTheme();
     void updateProviderFilterStyles(int allCount = -1, int geminiCount = -1, int codexCount = -1);
     void showSignInMenu();
-    bool importCodexLogin(const QString &path);
+    bool importCodexLogin(const QString &path, QWidget *dialogParent = nullptr);
     void maybeSwitchCodex();
     void switchProfile(const QString &accountEmail, const QString &surface, bool manual);
     void finishCodexSwitch(const QString &label, const QString &surface, bool restartDesktop);

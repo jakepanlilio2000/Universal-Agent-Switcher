@@ -88,6 +88,23 @@ bool focusWindowForPidSet(const QSet<uint32_t> &targetPids)
     return true;
 }
 
+bool isCodexDesktopProcess(HANDLE process, const QString &desktopPath)
+{
+    wchar_t family[128];
+    UINT32 length = 128;
+    const auto status = GetPackageFamilyName(process, &length, family);
+    if (status == ERROR_SUCCESS) {
+        return QString::fromWCharArray(family).compare(QStringLiteral("OpenAI.Codex_2p2nqsd0c76g0"), Qt::CaseInsensitive) == 0;
+    }
+    if (status != APPMODEL_ERROR_NO_PACKAGE || desktopPath.isEmpty()) {
+        return false;
+    }
+    wchar_t path[32768];
+    DWORD pathLength = 32768;
+    return QueryFullProcessImageNameW(process, 0, path, &pathLength)
+        && desktopPath.compare(QString::fromWCharArray(path, pathLength), Qt::CaseInsensitive) == 0;
+}
+
 }
 #endif
 
@@ -1023,17 +1040,7 @@ QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
             if (!process) {
                 continue;
             }
-            wchar_t family[128];
-            UINT32 length = 128;
-            const auto familyStatus = GetPackageFamilyName(process, &length, family);
-            bool matches = familyStatus == ERROR_SUCCESS
-                && QString::fromWCharArray(family).compare(QStringLiteral("OpenAI.Codex_2p2nqsd0c76g0"), Qt::CaseInsensitive) == 0;
-            if (!matches && familyStatus == APPMODEL_ERROR_NO_PACKAGE && !desktopPath.isEmpty()) {
-                wchar_t path[32768];
-                DWORD pathLength = 32768;
-                matches = QueryFullProcessImageNameW(process, 0, path, &pathLength)
-                    && desktopPath.compare(QString::fromWCharArray(path, pathLength), Qt::CaseInsensitive) == 0;
-            }
+            const bool matches = isCodexDesktopProcess(process, desktopPath);
             CloseHandle(process);
             if (matches) {
                 pids.append(pe.th32ProcessID);
@@ -1045,8 +1052,24 @@ QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
     return pids;
 }
 
+bool IdeLauncher::waitForCodexDesktopExit(const std::function<bool()> &isRunning, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    do {
+        if (QThread::currentThread()->isInterruptionRequested()) {
+            return false;
+        }
+        if (!isRunning()) {
+            return true;
+        }
+        QThread::msleep(100);
+    } while (timer.elapsed() < timeoutMs);
+    return false;
+}
+
 #ifndef Q_OS_MACOS
-std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError)
+std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError, bool force)
 {
 #ifdef Q_OS_WIN
     const auto running = findRunningCodexDesktopPids();
@@ -1063,18 +1086,32 @@ std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError)
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&targets));
-    QElapsedTimer timer;
-    timer.start();
-    while (timer.elapsed() < 7000 && !QThread::currentThread()->isInterruptionRequested()) {
-        if (findRunningCodexDesktopPids().isEmpty()) {
+    const auto isRunning = [] { return !findRunningCodexDesktopPids().isEmpty(); };
+    if (waitForCodexDesktopExit(isRunning, 7000)) {
+        return true;
+    }
+    if (force && !QThread::currentThread()->isInterruptionRequested()) {
+        const auto desktopPath = QDir::toNativeSeparators(QFileInfo(findCodexDesktopExecutable()).canonicalFilePath());
+        for (const auto pid : findRunningCodexDesktopPids()) {
+            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
+            if (process) {
+                if (isCodexDesktopProcess(process, desktopPath)) {
+                    TerminateProcess(process, 1);
+                }
+                CloseHandle(process);
+            }
+        }
+        if (waitForCodexDesktopExit(isRunning, 3000)) {
             return true;
         }
-        QThread::msleep(100);
+        outError = QStringLiteral("Could not force quit Codex desktop. Your current sign-in was kept.");
+        return std::nullopt;
     }
     outError = QStringLiteral("Codex desktop is still open. Quit it to switch accounts.");
     return std::nullopt;
 #else
     Q_UNUSED(outError);
+    Q_UNUSED(force);
     return false;
 #endif
 }

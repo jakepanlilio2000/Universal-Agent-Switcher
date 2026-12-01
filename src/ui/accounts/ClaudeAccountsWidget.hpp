@@ -10,9 +10,15 @@ class QTreeWidget;
 class QuotaStore;
 
 class ClaudeAccountsWidget : public QWidget {
+    Q_OBJECT
 public:
     explicit ClaudeAccountsWidget(std::shared_ptr<QuotaStore> store, QWidget *parent = nullptr);
     void addAccount();
+    void reloadAccounts();
+    void setTheme(const QString &themeId);
+
+signals:
+    void accountsChanged();
 
 private:
     void refreshList();
@@ -25,6 +31,7 @@ private:
     std::shared_ptr<QuotaStore> m_store;
     QJsonObject m_accounts;
     QTreeWidget *m_list;
+    QLabel *m_title;
     QLabel *m_message;
     QPushButton *m_open;
     QPushButton *m_signIn;

@@ -1,5 +1,6 @@
 #include "ui/settings/ProfileSettingsDialog.hpp"
 #include "ui/dashboard/ThemePalette.hpp"
+#include "ui/accounts/ClaudeAccountsWidget.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
 #include "core/AutostartManager.hpp"
@@ -9,7 +10,6 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
-#include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QFileDialog>
@@ -18,6 +18,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QMessageBox>
+#include <QPainter>
 #include <QDialogButtonBox>
 #include <QListWidget>
 #include <QLocale>
@@ -25,6 +26,8 @@
 #include <QStackedWidget>
 #include <QHeaderView>
 #include <QTreeWidget>
+#include <QTabWidget>
+#include <QToolButton>
 #include <QUrl>
 #include <algorithm>
 
@@ -198,10 +201,24 @@ void ProfileSettingsDialog::setupUi()
     quota->addWidget(resetHint);
     m_restartCodexDesktop = new QCheckBox(QStringLiteral("Restart Codex desktop when I switch accounts"), this);
     m_restartCodexDesktop->setToolTip(QStringLiteral("A manual switch asks the running desktop app to quit, then reopens it with the selected sign-in."));
+    m_forceRestartCodexDesktop = new QCheckBox(QStringLiteral("Force quit Codex if it stays open"), this);
+    m_forceRestartCodexDesktop->setToolTip(QStringLiteral("A force quit can interrupt active work and discard unsaved changes."));
+    auto *forceRestartHint = new QLabel(QStringLiteral("A force quit can interrupt active work and discard unsaved changes."));
+    forceRestartHint->setWordWrap(true);
+    forceRestartHint->hide();
+    const auto updateForceRestartHint = [this, forceRestartHint] {
+        forceRestartHint->setVisible(m_restartCodexDesktop->isChecked() && m_forceRestartCodexDesktop->isChecked());
+    };
+    connect(m_restartCodexDesktop, &QCheckBox::toggled, this, updateForceRestartHint);
+    connect(m_forceRestartCodexDesktop, &QCheckBox::toggled, this, updateForceRestartHint);
+    connect(m_restartCodexDesktop, &QCheckBox::toggled, m_forceRestartCodexDesktop, &QCheckBox::setEnabled);
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     quota->addWidget(m_restartCodexDesktop);
+    quota->addWidget(m_forceRestartCodexDesktop);
+    quota->addWidget(forceRestartHint);
 #else
     m_restartCodexDesktop->hide();
+    m_forceRestartCodexDesktop->hide();
 #endif
 
     auto *startup = addSection(general, QStringLiteral("Launch"));
@@ -230,9 +247,16 @@ void ProfileSettingsDialog::setupUi()
     m_themeCombo = new QComboBox;
     disableScrollWheelUnlessFocused(m_themeCombo, this);
     for (const auto &theme : WidgetThemes::allThemes()) {
-        m_themeCombo->addItem(theme.displayName, theme.id);
+        QPixmap swatch(24, 16);
+        swatch.fill(theme.windowBg);
+        QPainter painter(&swatch);
+        painter.fillRect(4, 4, 16, 8, QColor(theme.cardLiveBg));
+        painter.setPen(theme.chromaStops.empty() ? theme.windowStaticBorder : theme.chromaStops.front());
+        painter.drawRect(0, 0, 23, 15);
+        painter.end();
+        m_themeCombo->addItem(QIcon(swatch), theme.displayName, theme.id);
     }
-    appearance->addRow(QStringLiteral("Theme"), m_themeCombo);
+    appearance->addRow(QStringLiteral("Dashboard theme"), m_themeCombo);
     m_dashboardViewCombo = new QComboBox;
     disableScrollWheelUnlessFocused(m_dashboardViewCombo, this);
     m_dashboardViewCombo->addItem(QStringLiteral("Overview"), QStringLiteral("all"));
@@ -272,23 +296,80 @@ void ProfileSettingsDialog::setupUi()
     placement->addRow(m_edgeSnapCheckBox);
     dashboard->addStretch();
 
-    auto *accounts = addPage(QStringLiteral("Accounts"), QStringLiteral("Manage Gemini and Codex profile details. Claude Code profiles are managed from the Claude Code dashboard."));
-    auto *accountActions = new QGridLayout;
-    auto *signIn = new QPushButton(QStringLiteral("Sign in to Gemini"));
-    auto *codexSignIn = new QPushButton(QStringLiteral("Sign in to Codex"));
-    auto *add = new QPushButton(QStringLiteral("Add manually"));
-    auto *scan = new QPushButton(QStringLiteral("Scan folders"));
-    connect(signIn, &QPushButton::clicked, this, &ProfileSettingsDialog::signInNewAccountRequested);
-    connect(codexSignIn, &QPushButton::clicked, this, &ProfileSettingsDialog::codexSignInRequested);
-    connect(add, &QPushButton::clicked, this, [this]() { addAccountRow(); });
+    auto *accounts = addPage(QStringLiteral("Accounts"), QStringLiteral("Choose an agent to connect an account or edit its saved profile."));
+    auto *providers = new QTabWidget;
+    providers->setAccessibleName(QStringLiteral("Account providers"));
+    providers->setDocumentMode(true);
+    providers->setStyleSheet(QStringLiteral(
+        "QTabBar::tab { background: #1B2230; color: #C4D0E3; padding: 9px 15px; border-bottom: 2px solid #334155; }"
+        "QTabBar::tab:selected { background: #243653; color: white; border-color: #60A5FA; }"
+        "QTabBar::tab:focus { border-color: #93C5FD; }"
+        "QToolButton { background: #253247; color: #E2E8F0; border: 1px solid #465670;"
+        " border-radius: 5px; padding: 5px 9px; }"
+        "QToolButton:hover, QToolButton:focus { border-color: #93C5FD; }"
+        "QToolButton:checked { background: #243C65; }"
+        "QPushButton#AccountConnect { background: #2563EB; color: white; border-color: #60A5FA; }"
+        "QPushButton#AccountConnect:hover { background: #1D4ED8; }"));
+    accounts->addWidget(providers);
+    accounts->addStretch();
+
+    const auto agentPage = [providers](const QString &label) {
+        auto *page = new QWidget;
+        providers->addTab(page, label);
+        return new QVBoxLayout(page);
+    };
+    auto *gemini = agentPage(QStringLiteral("Gemini"));
+    auto *codex = agentPage(QStringLiteral("Codex"));
+    auto *claude = agentPage(QStringLiteral("Claude Code"));
+    const auto actions = [this](QVBoxLayout *page, const QString &label, auto onSignIn) {
+        auto *bar = new QHBoxLayout;
+        auto *signIn = new QPushButton(label);
+        signIn->setObjectName(QStringLiteral("AccountConnect"));
+        connect(signIn, &QPushButton::clicked, this, onSignIn);
+        bar->addWidget(signIn);
+        bar->addStretch();
+        page->addLayout(bar);
+        auto *secondary = new QHBoxLayout;
+        page->addLayout(secondary);
+        return secondary;
+    };
+    auto *geminiActions = actions(gemini, QStringLiteral("Sign in to Gemini"), &ProfileSettingsDialog::signInNewAccountRequested);
+    auto *scan = new QPushButton(QStringLiteral("Scan saved folders"));
     connect(scan, &QPushButton::clicked, this, &ProfileSettingsDialog::scanFolders);
-    accountActions->addWidget(signIn, 0, 0);
-    accountActions->addWidget(codexSignIn, 0, 1);
-    accountActions->addWidget(add, 1, 0);
-    accountActions->addWidget(scan, 1, 1);
-    accounts->addLayout(accountActions);
-    auto *folders = addForm(addSection(accounts, QStringLiteral("Default account folders")));
-    const auto addFolder = [this, folders](const QString &label, const QString &path) {
+    geminiActions->addWidget(scan);
+    auto *add = new QPushButton(QStringLiteral("Add manually"));
+    connect(add, &QPushButton::clicked, this, [this] {
+        addAccountRow();
+        m_rows.back()->emailEdit->setFocus();
+    });
+    geminiActions->addWidget(add);
+    geminiActions->addStretch();
+    m_scanStatusLabel = new QLabel;
+    m_scanStatusLabel->setWordWrap(true);
+    m_scanStatusLabel->hide();
+    gemini->addWidget(m_scanStatusLabel);
+
+    auto *codexActions = actions(codex, QStringLiteral("Sign in to Codex"), &ProfileSettingsDialog::codexSignInRequested);
+    auto *import = new QPushButton(QStringLiteral("Import sign-in file…"));
+    connect(import, &QPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Import Codex sign-in"),
+            DefaultPaths::defaultCodexHome(), QStringLiteral("Codex sign-in (*.json)"));
+        if (!path.isEmpty()) {
+            emit codexImportRequested(path);
+        }
+    });
+    codexActions->addWidget(import);
+    auto *currentCodex = new QPushButton(QStringLiteral("Use current sign-in"));
+    connect(currentCodex, &QPushButton::clicked, this, [this] {
+        emit codexImportRequested(QDir(DefaultPaths::defaultCodexHome()).filePath(QStringLiteral("auth.json")));
+    });
+    codexActions->addWidget(currentCodex);
+    codexActions->addStretch();
+    m_claudeAccounts = new ClaudeAccountsWidget(m_store, claude->parentWidget());
+    claude->addWidget(m_claudeAccounts);
+
+    const auto addFolder = [this, &addForm, &addSection](QVBoxLayout *page, const QString &label, const QString &path) {
+        auto *form = addForm(addSection(page, QStringLiteral("Default account folder")));
         auto *row = new QHBoxLayout;
         auto *directory = new QLineEdit(path);
         directory->setReadOnly(true);
@@ -303,23 +384,21 @@ void ProfileSettingsDialog::setupUi()
         });
         row->addWidget(directory, 1);
         row->addWidget(open);
-        folders->addRow(label, row);
+        form->addRow(label, row);
     };
-    addFolder(QStringLiteral("Codex profiles"), DefaultPaths::codexProfilesRootDir());
-    addFolder(QStringLiteral("Claude Code profiles"), DefaultPaths::claudeProfilesRootDir());
-    m_scanStatusLabel = new QLabel;
-    m_scanStatusLabel->setWordWrap(true);
-    m_scanStatusLabel->hide();
-    accounts->addWidget(m_scanStatusLabel);
-    m_rowsContainer = new QWidget;
-    m_rowsLayout = new QVBoxLayout(m_rowsContainer);
-    m_rowsLayout->setContentsMargins(0, 0, 0, 0);
-    m_rowsLayout->setSpacing(10);
-    accounts->addWidget(m_rowsContainer);
-    auto *defaults = new QPushButton(QStringLiteral("Use default folders for all accounts"));
-    connect(defaults, &QPushButton::clicked, this, &ProfileSettingsDialog::useAllDefaultPaths);
-    accounts->addWidget(defaults, 0, Qt::AlignLeft);
-    accounts->addStretch();
+
+    const std::array pagesByProvider{gemini, codex};
+    for (size_t i = 0; i < pagesByProvider.size(); ++i) {
+        auto *profiles = addSection(pagesByProvider[i], QStringLiteral("Saved accounts"));
+        m_rowsLayouts[i] = profiles;
+        m_emptyAccountLabels[i] = new QLabel(i == 0
+            ? QStringLiteral("Sign in through Antigravity, then scan for saved accounts.")
+            : QStringLiteral("Sign in with ChatGPT or import an existing Codex sign-in file."));
+        m_emptyAccountLabels[i]->setWordWrap(true);
+        profiles->addWidget(m_emptyAccountLabels[i]);
+    }
+    addFolder(codex, QStringLiteral("Codex profiles"), DefaultPaths::codexProfilesRootDir());
+    addFolder(claude, QStringLiteral("Claude Code profiles"), DefaultPaths::claudeProfilesRootDir());
 
     auto *trackers = addPage(QStringLiteral("Reset trackers"),
                              QStringLiteral("Show public reset announcements on the dashboard. These are separate from your account quota countdowns."));
@@ -404,87 +483,59 @@ void ProfileSettingsDialog::setupUi()
 
 void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
 {
-    const int rowIndex = static_cast<int>(m_rows.size());
-
-    auto *rowCard = new QFrame(m_rowsContainer);
+    const bool isCodex = snapshot && snapshot->isCodex();
+    const size_t providerIndex = isCodex ? 1 : 0;
+    auto *layout = m_rowsLayouts[providerIndex];
+    auto *rowCard = new QFrame(layout->parentWidget());
     rowCard->setObjectName(QStringLiteral("ProfileRowCard"));
     rowCard->setStyleSheet(QStringLiteral(
-        "QFrame#ProfileRowCard {"
-        "  background-color: #212330;"
-        "  border: 1px solid #334155;"
-        "  border-radius: 8px;"
-        "}"
-        "QFrame#ProfileRowCard QLabel {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-    ));
+        "QFrame#ProfileRowCard { background: #1B2230; border: 1px solid #334155; border-radius: 8px; }"
+        "QFrame#ProfileRowCard QLabel { border: none; background: transparent; }"));
     auto *cardLayout = new QVBoxLayout(rowCard);
-    cardLayout->setContentsMargins(12, 12, 12, 12);
+    cardLayout->setContentsMargins(12, 10, 12, 10);
     cardLayout->setSpacing(8);
-
-    auto *cardHeader = new QHBoxLayout();
-    const QString initialLabel = snapshot ? snapshot->label : QStringLiteral("Account %1").arg(rowIndex + 1);
-    auto *cardTitle = new QLabel(initialLabel, rowCard);
-    cardTitle->setStyleSheet(QStringLiteral("font-weight: bold; font-size: 13px; color: #FFFFFF; border: none; background: transparent;"));
-
-    auto *useDefaultsBtn = new QPushButton(QStringLiteral("Use Defaults"), rowCard);
-    useDefaultsBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #334155;"
-        "  color: #E2E8F0;"
-        "  border: 1px solid #475569;"
-        "  border-radius: 4px;"
-        "  padding: 3px 10px;"
-        "  font-size: 11px;"
-        "  font-weight: bold;"
-        "}"
-        "QPushButton:hover { background-color: #475569; }"
-    ));
-    connect(useDefaultsBtn, &QPushButton::clicked, this, [this, rowIndex]() { useDefaultPaths(rowIndex); });
-
-    auto *removeBtn = new QPushButton(QStringLiteral("Remove"), rowCard);
-    removeBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  background-color: #7F1D1D;"
-        "  color: #FEE2E2;"
-        "  border: 1px solid #991B1B;"
-        "  border-radius: 4px;"
-        "  padding: 3px 10px;"
-        "  font-size: 11px;"
-        "  font-weight: bold;"
-        "}"
-        "QPushButton:hover { background-color: #991B1B; }"
-    ));
-
-    cardHeader->addWidget(cardTitle);
-    cardHeader->addStretch();
-    cardHeader->addWidget(useDefaultsBtn);
-    cardHeader->addWidget(removeBtn);
-    cardLayout->addLayout(cardHeader);
-
-    auto *formLayout = new QFormLayout();
-    formLayout->setContentsMargins(0, 4, 0, 0);
-    formLayout->setSpacing(8);
 
     auto item = std::make_unique<ProfileRowItem>();
     item->containerWidget = rowCard;
-    item->useDefaultsBtn = useDefaultsBtn;
     if (snapshot) {
         item->originalEmail = snapshot->accountEmail;
-        item->provider = snapshot->isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
+        item->provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
         item->providerAccountId = snapshot->providerAccountId;
     }
+    const auto initialLabel = snapshot ? snapshot->label : QStringLiteral("New Gemini account");
+    auto *header = new QHBoxLayout;
+    auto *identity = new QVBoxLayout;
+    identity->setSpacing(3);
+    auto *cardTitle = new QLabel(initialLabel, rowCard);
+    cardTitle->setTextFormat(Qt::PlainText);
+    cardTitle->setWordWrap(true);
+    cardTitle->setStyleSheet(QStringLiteral("font-weight: 700; font-size: 14px;"));
+    identity->addWidget(cardTitle);
+    auto *cardEmail = new QLabel(rowCard);
+    cardEmail->setTextFormat(Qt::PlainText);
+    cardEmail->setWordWrap(true);
+    cardEmail->setStyleSheet(QStringLiteral("color: #A6B3C8; font-size: 11px;"));
+    identity->addWidget(cardEmail);
+    header->addLayout(identity, 1);
+    auto *details = new QToolButton(rowCard);
+    details->setText(QStringLiteral("Edit"));
+    details->setCheckable(true);
+    header->addWidget(details);
+    cardLayout->addLayout(header);
 
-    item->providerCombo = new QComboBox(rowCard);
-    disableScrollWheelUnlessFocused(item->providerCombo, rowCard);
-    item->providerCombo->addItem(QStringLiteral("Gemini / Antigravity"), QStringLiteral("gemini"));
-    item->providerCombo->addItem(QStringLiteral("ChatGPT / Codex"), QStringLiteral("codex"));
-    if (snapshot && snapshot->isCodex()) {
-        item->providerCombo->setCurrentIndex(1);
-    }
-    item->providerCombo->setEnabled(!snapshot);
-    formLayout->addRow(QStringLiteral("Provider:"), item->providerCombo);
+    auto *form = new QWidget(rowCard);
+    auto *formLayout = new QFormLayout(form);
+    formLayout->setContentsMargins(0, 4, 0, 0);
+    formLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    formLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    formLayout->setSpacing(8);
+    cardLayout->addWidget(form);
+    connect(details, &QToolButton::toggled, form, &QWidget::setVisible);
+    connect(details, &QToolButton::toggled, details, [details](bool expanded) {
+        details->setText(expanded ? QStringLiteral("Done editing") : QStringLiteral("Edit"));
+    });
+    details->setChecked(!snapshot);
+    form->setVisible(!snapshot);
 
     item->labelEdit = new QLineEdit(rowCard);
     item->labelEdit->setText(initialLabel);
@@ -493,8 +544,21 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
 
     item->emailEdit = new QLineEdit(rowCard);
     if (snapshot) {
-        item->emailEdit->setText(snapshot->visibleEmail());
+        item->emailEdit->setText(isCodex ? snapshot->displayEmail : snapshot->visibleEmail());
     }
+    const auto updateEmail = [cardEmail, cardTitle, isCodex](const QString &email) {
+        cardEmail->setText(email);
+        cardEmail->setVisible(!email.isEmpty() && email != cardTitle->text());
+        if (email.isEmpty() && isCodex) {
+            cardEmail->setText(QStringLiteral("Email unavailable"));
+            cardEmail->show();
+        }
+    };
+    connect(item->emailEdit, &QLineEdit::textChanged, cardEmail, updateEmail);
+    connect(item->labelEdit, &QLineEdit::textChanged, cardEmail, [edit = item->emailEdit, updateEmail] {
+        updateEmail(edit->text());
+    });
+    updateEmail(item->emailEdit->text());
     formLayout->addRow(QStringLiteral("Account email:"), item->emailEdit);
 
     item->tierCombo = new QComboBox(rowCard);
@@ -516,163 +580,132 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
 
     auto *agLayout = new QHBoxLayout();
     item->agDirEdit = new QLineEdit(rowCard);
-    const bool initialCodex = (snapshot && snapshot->isCodex());
-    item->agDirEdit->setPlaceholderText(initialCodex
-        ? DefaultPaths::defaultCodexDir(rowIndex, snapshot->providerAccountId) : DefaultPaths::placeholderAgDir(rowIndex));
     if (snapshot) {
         item->agDirEdit->setText(snapshot->agUserDir);
     }
-    auto *agBrowseBtn = new QPushButton(QStringLiteral("Browse..."), rowCard);
-    agBrowseBtn->setStyleSheet(QStringLiteral("background-color: #334155; padding: 5px 10px; font-size: 11px;"));
-    connect(agBrowseBtn, &QPushButton::clicked, this, [this, edit = item->agDirEdit]() { browseAgDir(edit); });
-    agLayout->addWidget(item->agDirEdit);
-    agLayout->addWidget(agBrowseBtn);
-    formLayout->addRow(QStringLiteral("Profile folder:"), agLayout);
+    auto *browse = new QPushButton(QStringLiteral("Browse…"), rowCard);
+    connect(browse, &QPushButton::clicked, this, [this, edit = item->agDirEdit]() { browseAgDir(edit); });
+    agLayout->addWidget(item->agDirEdit, 1);
+    agLayout->addWidget(browse);
+    formLayout->addRow(isCodex ? QStringLiteral("Saved sign-in folder") : QStringLiteral("Antigravity profile folder"), agLayout);
 
-    ProfileRowItem *rawPtrForProvider = item.get();
-    connect(item->providerCombo, &QComboBox::currentIndexChanged, this, [rawPtrForProvider, rowIndex]() {
-        const bool isCodex = rawPtrForProvider->providerCombo->currentData().toString() == QStringLiteral("codex");
-        rawPtrForProvider->provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
-        rawPtrForProvider->agDirEdit->setPlaceholderText(
-            isCodex ? DefaultPaths::defaultCodexDir(rowIndex, rawPtrForProvider->providerAccountId) : DefaultPaths::placeholderAgDir(rowIndex)
-        );
-    });
+    if (!isCodex) {
+        auto *cliLayout = new QHBoxLayout();
+        item->cliHomeEdit = new QLineEdit(rowCard);
+        if (snapshot) {
+            item->cliHomeEdit->setText(snapshot->geminiCliHome);
+        }
+        auto *cliBrowseBtn = new QPushButton(QStringLiteral("Browse..."), rowCard);
+        cliBrowseBtn->setStyleSheet(QStringLiteral("background-color: #334155; padding: 5px 10px; font-size: 11px;"));
+        connect(cliBrowseBtn, &QPushButton::clicked, this, [this, edit = item->cliHomeEdit]() { browseCliHome(edit); });
+        cliLayout->addWidget(item->cliHomeEdit);
+        cliLayout->addWidget(cliBrowseBtn);
+        formLayout->addRow(QStringLiteral("Gemini CLI home"), cliLayout);
 
-    auto *cliLayout = new QHBoxLayout();
-    item->cliHomeEdit = new QLineEdit(rowCard);
-    item->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(rowIndex));
-    if (snapshot) {
-        item->cliHomeEdit->setText(snapshot->geminiCliHome);
+        item->capSpinBox = new QSpinBox(rowCard);
+        disableScrollWheelUnlessFocused(item->capSpinBox, rowCard);
+        item->capSpinBox->setRange(100, 50000);
+        item->capSpinBox->setSingleStep(100);
+        item->capSpinBox->setValue(snapshot ? snapshot->cliDailyCap : 1500);
+        formLayout->addRow(QStringLiteral("Gemini CLI daily request limit"), item->capSpinBox);
+
+        QComboBox *tierBoxPtr = item->tierCombo;
+        QSpinBox *capSpinPtr = item->capSpinBox;
+        connect(tierBoxPtr, &QComboBox::currentIndexChanged, this, [tierBoxPtr, capSpinPtr]() {
+            const QString selectedTier = tierBoxPtr->currentData().toString();
+            if (selectedTier == QStringLiteral("auto")) {
+                return;
+            }
+            const int currentCap = capSpinPtr->value();
+            if (currentCap == 1000 || currentCap == 1500 || currentCap == 2000) {
+                capSpinPtr->setValue(QuotaStore::default_cli_cap_for_tier(selectedTier));
+            }
+        });
     }
-    auto *cliBrowseBtn = new QPushButton(QStringLiteral("Browse..."), rowCard);
-    cliBrowseBtn->setStyleSheet(QStringLiteral("background-color: #334155; padding: 5px 10px; font-size: 11px;"));
-    connect(cliBrowseBtn, &QPushButton::clicked, this, [this, edit = item->cliHomeEdit]() { browseCliHome(edit); });
-    cliLayout->addWidget(item->cliHomeEdit);
-    cliLayout->addWidget(cliBrowseBtn);
-    formLayout->addRow(QStringLiteral("CLI home folder:"), cliLayout);
 
-    item->capSpinBox = new QSpinBox(rowCard);
-    disableScrollWheelUnlessFocused(item->capSpinBox, rowCard);
-    item->capSpinBox->setRange(100, 50000);
-    item->capSpinBox->setSingleStep(100);
-    item->capSpinBox->setValue(snapshot ? snapshot->cliDailyCap : 1500);
-    formLayout->addRow(QStringLiteral("Daily request limit:"), item->capSpinBox);
-
-    QComboBox *tierBoxPtr = item->tierCombo;
-    QSpinBox *capSpinPtr = item->capSpinBox;
-    connect(tierBoxPtr, &QComboBox::currentIndexChanged, this, [tierBoxPtr, capSpinPtr]() {
-        const QString selectedTier = tierBoxPtr->currentData().toString();
-        if (selectedTier == QStringLiteral("auto")) {
-            return;
-        }
-        const int currentCap = capSpinPtr->value();
-        if (currentCap == 1000 || currentCap == 1500 || currentCap == 2000) {
-            capSpinPtr->setValue(QuotaStore::default_cli_cap_for_tier(selectedTier));
-        }
-    });
-
-    cardLayout->addLayout(formLayout);
+    auto *editActions = new QHBoxLayout;
+    auto *useDefaults = new QPushButton(QStringLiteral("Use default folders"), form);
+    auto *remove = new QPushButton(QStringLiteral("Remove account"), form);
+    editActions->addWidget(useDefaults);
+    editActions->addStretch();
+    editActions->addWidget(remove);
+    formLayout->addRow(editActions);
 
     ProfileRowItem *rawItem = item.get();
     const auto markEdited = [rawItem]() { rawItem->edited = true; };
     for (auto *edit : {item->labelEdit, item->emailEdit, item->agDirEdit, item->cliHomeEdit}) {
-        connect(edit, &QLineEdit::textChanged, rowCard, markEdited);
+        if (edit) {
+            connect(edit, &QLineEdit::textChanged, rowCard, markEdited);
+        }
     }
-    connect(item->providerCombo, &QComboBox::currentIndexChanged, rowCard, markEdited);
     connect(item->tierCombo, &QComboBox::currentIndexChanged, rowCard, markEdited);
-    connect(item->capSpinBox, &QSpinBox::valueChanged, rowCard, markEdited);
-    connect(removeBtn, &QPushButton::clicked, this, [this, rawItem]() { removeRow(rawItem); });
-
+    if (item->capSpinBox) {
+        connect(item->capSpinBox, &QSpinBox::valueChanged, rowCard, markEdited);
+    }
+    connect(useDefaults, &QPushButton::clicked, this, [this, rawItem] { useDefaultPaths(rawItem); });
+    connect(remove, &QPushButton::clicked, this, [this, rawItem] { removeRow(rawItem); });
     m_rows.push_back(std::move(item));
-    m_rowsLayout->addWidget(rowCard);
+    layout->addWidget(rowCard);
+    updateAccountPlaceholders();
 }
 
-void ProfileSettingsDialog::useDefaultPaths(int rowIndex)
+void ProfileSettingsDialog::useDefaultPaths(ProfileRowItem *row)
 {
-    if (rowIndex >= 0 && rowIndex < static_cast<int>(m_rows.size())) {
-        const bool isCodex = m_rows[rowIndex]->providerCombo &&
-                             m_rows[rowIndex]->providerCombo->currentData().toString() == QStringLiteral("codex");
-        if (isCodex) {
-            m_rows[rowIndex]->agDirEdit->setText(DefaultPaths::defaultCodexDir(rowIndex, m_rows[rowIndex]->providerAccountId));
-            m_rows[rowIndex]->cliHomeEdit->clear();
-        } else {
-            m_rows[rowIndex]->agDirEdit->setText(DefaultPaths::defaultAgDir(rowIndex));
-            m_rows[rowIndex]->cliHomeEdit->setText(DefaultPaths::defaultCliHome(rowIndex));
-        }
-    }
-}
-
-void ProfileSettingsDialog::useAllDefaultPaths()
-{
-    for (size_t i = 0; i < m_rows.size(); ++i) {
-        useDefaultPaths(static_cast<int>(i));
-    }
-}
-
-int ProfileSettingsDialog::rowCount() const
-{
-    return static_cast<int>(m_rows.size());
-}
-
-ProfileRowItem *ProfileSettingsDialog::rowItem(int index) const
-{
-    if (index >= 0 && index < static_cast<int>(m_rows.size())) {
-        return m_rows[index].get();
-    }
-    return nullptr;
-}
-
-void ProfileSettingsDialog::triggerUseDefaults(int rowIndex)
-{
-    useDefaultPaths(rowIndex);
-}
-
-void ProfileSettingsDialog::triggerUseAllDefaults()
-{
-    useAllDefaultPaths();
-}
-
-void ProfileSettingsDialog::removeRow(ProfileRowItem *targetItem)
-{
-    if (!targetItem) {
-        return;
-    }
-
-    if (!targetItem->originalEmail.isEmpty()) {
-        m_deletedProfiles.push_back({
-            targetItem->originalEmail,
-            targetItem->providerCombo ? targetItem->providerCombo->currentData().toString().trimmed().toLower() : targetItem->provider,
-            targetItem->providerAccountId,
-            targetItem->agDirEdit ? targetItem->agDirEdit->text().trimmed() : QString()
-        });
-    }
-
-    auto it = std::find_if(m_rows.begin(), m_rows.end(), [targetItem](const std::unique_ptr<ProfileRowItem> &item) {
-        return item.get() == targetItem;
-    });
-
-    if (it != m_rows.end()) {
-        if (targetItem->containerWidget) {
-            m_rowsLayout->removeWidget(targetItem->containerWidget);
-            targetItem->containerWidget->deleteLater();
-        }
-        m_rows.erase(it);
-
-        for (size_t i = 0; i < m_rows.size(); ++i) {
-            const int idx = static_cast<int>(i);
-            const bool isCodex = m_rows[i]->providerCombo &&
-                                 m_rows[i]->providerCombo->currentData().toString() == QStringLiteral("codex");
-            m_rows[i]->agDirEdit->setPlaceholderText(isCodex
-                ? DefaultPaths::defaultCodexDir(idx, m_rows[i]->providerAccountId) : DefaultPaths::placeholderAgDir(idx));
-            m_rows[i]->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(idx));
-            if (m_rows[i]->useDefaultsBtn) {
-                m_rows[i]->useDefaultsBtn->disconnect();
-                connect(m_rows[i]->useDefaultsBtn, &QPushButton::clicked, this, [this, idx]() {
-                    useDefaultPaths(idx);
-                });
+    if (row->provider == QStringLiteral("codex")) {
+        row->agDirEdit->setText(row->agDirEdit->placeholderText());
+    } else {
+        int index = 0;
+        for (const auto &candidate : m_rows) {
+            if (candidate.get() == row) {
+                break;
+            }
+            if (candidate->provider == QStringLiteral("gemini")) {
+                ++index;
             }
         }
+        row->agDirEdit->setText(DefaultPaths::defaultAgDir(index));
+        row->cliHomeEdit->setText(DefaultPaths::defaultCliHome(index));
     }
+}
+
+void ProfileSettingsDialog::updateAccountPlaceholders()
+{
+    std::array<int, 2> count{};
+    for (const auto &row : m_rows) {
+        const bool codex = row->provider == QStringLiteral("codex");
+        const auto index = count[codex]++;
+        row->agDirEdit->setPlaceholderText(codex
+            ? DefaultPaths::defaultCodexDir(index, row->providerAccountId) : DefaultPaths::placeholderAgDir(index));
+        if (row->cliHomeEdit) {
+            row->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(index));
+        }
+    }
+    for (size_t i = 0; i < count.size(); ++i) {
+        m_emptyAccountLabels[i]->setVisible(count[i] == 0);
+    }
+}
+
+void ProfileSettingsDialog::removeRow(ProfileRowItem *target)
+{
+    const auto it = std::find_if(m_rows.begin(), m_rows.end(), [target](const auto &row) { return row.get() == target; });
+    if (it == m_rows.end()) {
+        return;
+    }
+    if (!target->originalEmail.isEmpty()) {
+        if (QMessageBox::question(this, QStringLiteral("Remove account"),
+            QStringLiteral("Remove %1 when you save these settings?").arg(target->labelEdit->text())) != QMessageBox::Yes) {
+            return;
+        }
+        m_deletedProfiles.push_back({target->originalEmail, target->provider, target->providerAccountId});
+    }
+    auto *card = target->containerWidget;
+    for (auto *child : card->findChildren<QWidget *>()) {
+        child->disconnect();
+    }
+    card->hide();
+    card->deleteLater();
+    m_rows.erase(it);
+    updateAccountPlaceholders();
 }
 
 void ProfileSettingsDialog::scanFolders()
@@ -680,13 +713,15 @@ void ProfileSettingsDialog::scanFolders()
     if (!m_store) {
         return;
     }
-    m_store->clear_dismissed_codex_accounts();
     int added = m_store->auto_discover_profiles();
 
     const auto existingSnaps = m_store->load_snapshots();
     const auto codexAuths = CodexUsageClient::collectAllAuthSnapshots(existingSnaps, m_store.get());
     for (const auto &auth : codexAuths) {
         const QString key = CodexParser::buildProfileKey(auth.accountId);
+        if (m_store->is_codex_account_dismissed(key, auth.accountId)) {
+            continue;
+        }
         const QString structure = (auth.planType == QStringLiteral("team") ||
                                    auth.planType == QStringLiteral("enterprise") ||
                                    auth.planType == QStringLiteral("business") ||
@@ -697,23 +732,26 @@ void ProfileSettingsDialog::scanFolders()
             ? auth.defaultOrgTitle
             : QString();
         const QString label = CodexParser::buildDisplayLabel(structure, wsName, auth.email);
-        const QString savedDir = DefaultPaths::codexProfileDirForAccount(auth.accountId);
+        const QString savedDir = auth.isActiveHome ? DefaultPaths::codexProfileDirForAccount(auth.accountId) : auth.profileDir;
         bool inserted = false;
         if (m_store->upsert_codex_profile(key, label, auth.email, auth.accountId, structure, wsName, savedDir, auth.planType, &inserted) && inserted) {
             added++;
         }
     }
 
-    loadProfiles();
+    syncAccountRows();
+    if (added > 0) {
+        emit accountsDiscovered();
+    }
     if (m_scanStatusLabel) {
         if (added > 0) {
             m_scanStatusLabel->setText(
-                QStringLiteral("Found %1 new profile(s). Review details and click Save Changes.").arg(added)
+                QStringLiteral("Added %1 saved profile(s).").arg(added)
             );
             m_scanStatusLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 2px 4px; color: #34D399; font-weight: 600;"));
         } else {
             m_scanStatusLabel->setText(
-                QStringLiteral("No new profile folders found in Antigravity App, Antigravity IDE, VS Code, .ag-profiles, .gemini-profiles, or .codex.")
+                QStringLiteral("No new saved profile folders found.")
             );
             m_scanStatusLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 2px 4px; color: #F59E0B;"));
         }
@@ -721,14 +759,10 @@ void ProfileSettingsDialog::scanFolders()
     }
 }
 
-QString ProfileSettingsDialog::scanStatusText() const
-{
-    return m_scanStatusLabel ? m_scanStatusLabel->text() : QString();
-}
-
 void ProfileSettingsDialog::reloadFromStore()
 {
     loadProfiles();
+    m_claudeAccounts->reloadAccounts();
     loadPreferences();
 }
 
@@ -825,22 +859,32 @@ void ProfileSettingsDialog::setAppearanceSettings(const QString &themeId, bool e
 void ProfileSettingsDialog::loadProfiles()
 {
     for (auto &row : m_rows) {
-        if (row->containerWidget) {
-            m_rowsLayout->removeWidget(row->containerWidget);
-            delete row->containerWidget;
-        }
+        delete row->containerWidget;
     }
     m_rows.clear();
     m_deletedProfiles.clear();
+    syncAccountRows();
+}
 
-    if (!m_store) {
-        return;
+void ProfileSettingsDialog::syncAccountRows()
+{
+    if (m_store) {
+        for (const auto &snapshot : m_store->load_snapshots()) {
+            const auto matches = [&snapshot](const QString &key) {
+                return key.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
+            };
+            const bool alreadyListed = std::any_of(m_rows.begin(), m_rows.end(), [&](const auto &row) {
+                return matches(row->originalEmail);
+            });
+            const bool pendingRemoval = std::any_of(m_deletedProfiles.begin(), m_deletedProfiles.end(), [&](const auto &row) {
+                return matches(row.key);
+            });
+            if (!alreadyListed && !pendingRemoval) {
+                addAccountRow(&snapshot);
+            }
+        }
     }
-
-    const auto snapshots = m_store->load_snapshots();
-    for (const auto &snap : snapshots) {
-        addAccountRow(&snap);
-    }
+    updateAccountPlaceholders();
 }
 
 void ProfileSettingsDialog::loadPreferences()
@@ -852,6 +896,8 @@ void ProfileSettingsDialog::loadPreferences()
     m_autoSwitchCodex->setChecked(preferences.autoSwitchCodex);
     m_autoResetCodex->setChecked(preferences.autoResetCodex);
     m_restartCodexDesktop->setChecked(preferences.restartCodexDesktop);
+    m_forceRestartCodexDesktop->setEnabled(preferences.restartCodexDesktop);
+    m_forceRestartCodexDesktop->setChecked(preferences.forceRestartCodexDesktop);
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
     m_refreshSeconds->setValue(preferences.refreshSeconds);
@@ -960,19 +1006,13 @@ void ProfileSettingsDialog::saveAndClose()
         ProfileConfig profile;
         profile.displayEmail = row->emailEdit->text().trimmed();
         profile.label = row->labelEdit->text().trimmed();
-        if (profile.displayEmail.isEmpty() || profile.label.isEmpty()) {
+        const bool isCodex = row->provider == QStringLiteral("codex");
+        if (profile.label.isEmpty() || (!isCodex && profile.displayEmail.isEmpty())) {
             QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Enter an email and label for each edited account."));
             return;
         }
         profile.provider = row->provider;
-        profile.accountEmail = profile.displayEmail;
-        if (profile.provider == QStringLiteral("codex")) {
-            if (!row->originalEmail.isEmpty()) {
-                profile.accountEmail = row->originalEmail;
-            } else if (!profile.accountEmail.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive)) {
-                profile.accountEmail = QStringLiteral("codex:%1:%2").arg(profile.accountEmail, QString::number(i + 1));
-            }
-        }
+        profile.accountEmail = isCodex ? row->originalEmail : profile.displayEmail;
         const auto foldedKey = profile.accountEmail.toLower();
         if (accountKeys.contains(foldedKey)) {
             QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("That account is already listed."));
@@ -980,8 +1020,10 @@ void ProfileSettingsDialog::saveAndClose()
         }
         accountKeys.insert(foldedKey);
         profile.agUserDir = row->agDirEdit->text().trimmed();
-        profile.geminiCliHome = row->cliHomeEdit->text().trimmed();
-        profile.cliDailyCap = row->capSpinBox->value();
+        if (!isCodex) {
+            profile.geminiCliHome = row->cliHomeEdit->text().trimmed();
+            profile.cliDailyCap = row->capSpinBox->value();
+        }
         profile.sortOrder = static_cast<int>(i);
         profile.accountTier = row->tierCombo->currentData().toString();
         edits.emplace_back(row.get(), std::move(profile));
@@ -997,7 +1039,7 @@ void ProfileSettingsDialog::saveAndClose()
     if (m_store) {
         const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(),
                                      m_refreshSeconds->value(), m_autoResetCodex->isChecked(),
-                                     m_restartCodexDesktop->isChecked()};
+                                     m_restartCodexDesktop->isChecked(), m_forceRestartCodexDesktop->isChecked()};
         const auto flag = [](const QCheckBox *checkbox) {
             return checkbox->isChecked() ? QStringLiteral("1") : QStringLiteral("0");
         };
@@ -1048,7 +1090,6 @@ void ProfileSettingsDialog::saveAndClose()
                 return;
             }
             row->originalEmail = profile.accountEmail;
-            row->providerCombo->setEnabled(false);
             row->edited = false;
         }
     }

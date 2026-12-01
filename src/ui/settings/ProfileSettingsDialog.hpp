@@ -19,18 +19,17 @@
 
 class QListWidgetItem;
 class QTreeWidget;
+class ClaudeAccountsWidget;
 struct RemoteSshHostStatus;
 
 struct ProfileRowItem {
     QWidget *containerWidget{nullptr};
-    QComboBox *providerCombo{nullptr};
     QLineEdit *labelEdit{nullptr};
     QLineEdit *emailEdit{nullptr};
     QComboBox *tierCombo{nullptr};
     QLineEdit *agDirEdit{nullptr};
     QLineEdit *cliHomeEdit{nullptr};
     QSpinBox *capSpinBox{nullptr};
-    QPushButton *useDefaultsBtn{nullptr};
     QString originalEmail;
     QString provider{QStringLiteral("gemini")};
     QString providerAccountId;
@@ -44,12 +43,9 @@ public:
     explicit ProfileSettingsDialog(std::shared_ptr<QuotaStore> store, QWidget *parent = nullptr);
     ~ProfileSettingsDialog() override = default;
 
-    int rowCount() const;
-    ProfileRowItem *rowItem(int index) const;
-    void triggerUseDefaults(int rowIndex);
-    void triggerUseAllDefaults();
-    QString scanStatusText() const;
     void reloadFromStore();
+    void syncAccountRows();
+    ClaudeAccountsWidget *claudeAccounts() const { return m_claudeAccounts; }
     void setRemoteSshStatuses(const std::vector<RemoteSshHostStatus> &statuses);
     bool remoteSshAutoDetectChecked() const;
     QString remoteSshHostsText() const;
@@ -64,8 +60,10 @@ public:
 
 signals:
     void profilesUpdated();
+    void accountsDiscovered();
     void signInNewAccountRequested();
     void codexSignInRequested();
+    void codexImportRequested(const QString &path);
     void dashboardPositionRequested(Qt::Corner corner);
     void resetDashboardPositionRequested();
     void checkRemoteSshRequested();
@@ -73,8 +71,6 @@ signals:
 public slots:
     void addAccountRow(const ProfileSnapshot *snapshot = nullptr);
     void scanFolders();
-    void useDefaultPaths(int rowIndex);
-    void useAllDefaultPaths();
     void removeRow(ProfileRowItem *item);
     void saveAndClose();
     void browseAgDir(QLineEdit *targetEdit);
@@ -84,10 +80,13 @@ private:
     void setupUi();
     void loadProfiles();
     void loadPreferences();
+    void updateAccountPlaceholders();
+    void useDefaultPaths(ProfileRowItem *row);
 
     std::shared_ptr<QuotaStore> m_store;
-    QVBoxLayout *m_rowsLayout{nullptr};
-    QWidget *m_rowsContainer{nullptr};
+    std::array<QVBoxLayout *, 2> m_rowsLayouts{};
+    std::array<QLabel *, 2> m_emptyAccountLabels{};
+    ClaudeAccountsWidget *m_claudeAccounts{nullptr};
     QLabel *m_scanStatusLabel{nullptr};
     QComboBox *m_themeCombo{nullptr};
     QCheckBox *m_edgeSnapCheckBox{nullptr};
@@ -101,6 +100,7 @@ private:
     QCheckBox *m_autoSwitchCodex{nullptr};
     QCheckBox *m_autoResetCodex{nullptr};
     QCheckBox *m_restartCodexDesktop{nullptr};
+    QCheckBox *m_forceRestartCodexDesktop{nullptr};
     QSpinBox *m_switchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};
     QComboBox *m_preferredSurfaceCombo{nullptr};
@@ -119,7 +119,6 @@ private:
         QString key;
         QString provider;
         QString providerAccountId;
-        QString agUserDir;
     };
     std::vector<DeletedProfileEntry> m_deletedProfiles;
 };

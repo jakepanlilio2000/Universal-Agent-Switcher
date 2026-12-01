@@ -28,6 +28,10 @@ struct ThemePalette {
     QString buttonHoverBorder;
     QString primaryButtonCss;
     std::vector<QColor> chromaStops;
+    bool light{false};
+
+    QString text() const { return light ? QStringLiteral("#172033") : QStringLiteral("#F1F5F9"); }
+    QString mutedText() const { return light ? QStringLiteral("#475569") : QStringLiteral("#A6B3C8"); }
 };
 
 namespace WidgetThemes {
@@ -37,12 +41,35 @@ inline QString defaultThemeId()
     return QStringLiteral("black_chroma");
 }
 
+inline ThemePalette solidTheme(const char *id, const char *name, const char *window,
+                              const char *card, const char *raised, const char *border,
+                              const char *accent, const char *hover, bool light = false)
+{
+    const auto surface = QString::fromLatin1(card);
+    const auto elevated = QString::fromLatin1(raised);
+    const auto outline = QString::fromLatin1(border);
+    const auto action = QString::fromLatin1(accent);
+    const auto actionHover = QString::fromLatin1(hover);
+    return {
+        QString::fromLatin1(id), QString::fromLatin1(name), false, false,
+        QColor(QString::fromLatin1(window)), QColor(outline), surface, elevated, outline, action,
+        surface, outline, outline, surface, outline, elevated, action,
+        QStringLiteral(
+            "QPushButton#PrimaryAction { background: %1; color: white; border: 1px solid %1;"
+            " border-radius: 5px; padding: 2px 6px; min-height: 22px; font-weight: 700; }"
+            "QPushButton#PrimaryAction:hover { background: %2; }").arg(action, actionHover),
+        {}, light
+    };
+}
+
 inline const std::vector<ThemePalette> &allThemes()
 {
     static const std::vector<ThemePalette> themes = {
+        solidTheme("night", "Night", "#101725", "#1A2333", "#253247", "#384860", "#1D4ED8", "#1E40AF"),
+        solidTheme("light", "Light", "#F3F6FC", "#FFFFFF", "#E9F0FD", "#BAC8DE", "#1D4ED8", "#1E40AF", true),
         {
             QStringLiteral("black_chroma"),
-            QStringLiteral("Black Chroma"),
+            QStringLiteral("Night Chroma"),
             true,
             false,
             QColor(5, 5, 7),
@@ -304,7 +331,15 @@ inline const std::vector<ThemePalette> &allThemes()
                 "QPushButton#PrimaryAction:hover { background-color: #059669; }"
             ),
             {}
-        }
+        },
+        solidTheme("ocean", "Ocean", "#0C202D", "#102B3A", "#173A4B", "#345C72", "#0E7490", "#155E75"),
+        solidTheme("forest", "Forest", "#111E18", "#192D22", "#244033", "#426B53", "#166534", "#14532D"),
+        solidTheme("dusk", "Dusk", "#21192E", "#2C223B", "#422F54", "#604876", "#7E22CE", "#6B21A8"),
+        solidTheme("ember", "Ember", "#26170F", "#362119", "#4A2C20", "#714937", "#9A3412", "#7C2D12"),
+        solidTheme("rosewood", "Rosewood", "#291B26", "#3A2634", "#4E3245", "#775067", "#9D174D", "#831843"),
+        solidTheme("paper", "Paper", "#F2EDE3", "#FFFCF5", "#F1E5D2", "#CBBBA3", "#854D0E", "#713F12", true),
+        solidTheme("mint", "Mint", "#E8F4EF", "#F7FFFB", "#DEF0E7", "#A5C7B9", "#047857", "#065F46", true),
+        solidTheme("graphite", "Graphite", "#15171A", "#22262A", "#2E3439", "#4C555E", "#475569", "#334155")
     };
     return themes;
 }
@@ -312,6 +347,9 @@ inline const std::vector<ThemePalette> &allThemes()
 inline QString normalizeId(const QString &rawId)
 {
     const QString cleaned = rawId.trimmed().toLower();
+    if (cleaned == QStringLiteral("night_chroma")) {
+        return defaultThemeId();
+    }
     for (const auto &theme : allThemes()) {
         if (theme.id == cleaned) {
             return theme.id;

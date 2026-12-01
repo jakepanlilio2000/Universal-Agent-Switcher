@@ -3,6 +3,7 @@
 #include <QString>
 #include <QVector>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 #include "core/QuotaStore.hpp"
@@ -53,7 +54,7 @@ public:
     static std::optional<CodexSurface> installedCodexStartupSurface();
     static void launchStartupAgents(const QuotaStore &store);
     static QVector<uint32_t> findRunningCodexDesktopPids();
-    static std::optional<bool> closeCodexDesktop(QString &outError);
+    static std::optional<bool> closeCodexDesktop(QString &outError, bool force);
     static SwitchResult openOrFocusCodexSurface(CodexSurface surface,
                                                 uint32_t preferredPid = 0,
                                                 const QString &codexHomeDir = QString());
@@ -82,4 +83,6 @@ public:
     static std::optional<ProfileSnapshot> selectBestIdeProfile(const std::vector<ProfileSnapshot> &snapshots,
                                                                const QString &currentActiveEmail = QString(),
                                                                const QString &providerFilter = QStringLiteral("gemini"));
+private:
+    static bool waitForCodexDesktopExit(const std::function<bool()> &isRunning, int timeoutMs);
 };
