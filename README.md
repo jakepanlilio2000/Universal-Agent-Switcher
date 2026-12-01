@@ -73,7 +73,7 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
-**Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one free reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption. Provider-wide resets are applied by the providers.
+**Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption.
 
 Under **General → Launch**, you can open Codex or Claude Code whenever the switcher starts. The options appear when the corresponding agent is installed. Codex uses the desktop app when detected and the CLI otherwise. Claude Code opens in a terminal.
 
@@ -82,6 +82,8 @@ Under **Remote SSH**, see each checked host's connection result and last check t
 ### Public reset trackers
 
 All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements and how long ago each reset happened in **Overview** and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
+
+Google refreshes Antigravity quotas on the schedule for your plan. Anthropic occasionally offers free resets to eligible Claude accounts that you redeem through Claude's **Settings → Usage**. Only Codex supports automatic banked reset redemption in Universal Agent Switcher. [Antigravity quota schedule](https://antigravity.google/docs/plans) · [Claude limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
 
 Leave **Custom API URL** blank to use the built-in source, or enter an HTTP or HTTPS endpoint that returns a JSON object with `lastResetAt`, `nextResetAt`, or both. Use ISO 8601 timestamps with a time zone. Optionally return `"resetType": "banked"` and `usableUntil` for a reset users can redeem. The app sends a GET request without account credentials. Automatic tracker refreshes are at least one minute apart.
 
