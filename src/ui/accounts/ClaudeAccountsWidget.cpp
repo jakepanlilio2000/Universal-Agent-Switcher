@@ -1,4 +1,5 @@
 #include "ui/accounts/ClaudeAccountsWidget.hpp"
+#include "core/DefaultPaths.hpp"
 #include "core/IdeLauncher.hpp"
 #include "core/QuotaStore.hpp"
 
@@ -119,7 +120,7 @@ void ClaudeAccountsWidget::refreshList()
         const bool isSelected = !id.isEmpty() && id == selected;
         auto *item = new QTreeWidgetItem(m_list, {label, isSelected ? QStringLiteral("Last opened") : QString()});
         item->setData(0, Qt::UserRole, id);
-        item->setToolTip(0, label);
+        item->setToolTip(0, QDir::toNativeSeparators(profile.value(QStringLiteral("dir")).toString()));
         if (isSelected) {
             m_list->setCurrentItem(item);
         }
@@ -158,7 +159,7 @@ void ClaudeAccountsWidget::addAccount()
         return;
     }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString dir = QDir::home().filePath(QStringLiteral(".claude-profiles/") + id);
+    const QString dir = DefaultPaths::claudeProfileDirForAccount(id);
     if (!QDir().mkpath(dir)) {
         m_message->setText(QStringLiteral("Could not create the Claude Code account folder."));
         return;
@@ -181,11 +182,9 @@ void ClaudeAccountsWidget::useCurrentLogin()
         m_message->setText(QStringLiteral("Install Claude Code to add an account."));
         return;
     }
-    const QString configuredDir = qEnvironmentVariable("CLAUDE_CONFIG_DIR").trimmed();
-    const QString dir = configuredDir.isEmpty() ? QDir::home().filePath(QStringLiteral(".claude"))
-                                                : QDir(configuredDir).absolutePath();
+    const QString dir = DefaultPaths::defaultClaudeHome();
     for (const auto &value : m_accounts.value(QStringLiteral("profiles")).toArray()) {
-        if (value.toObject().value(QStringLiteral("dir")).toString() == dir) {
+        if (QDir::fromNativeSeparators(value.toObject().value(QStringLiteral("dir")).toString()) == QDir::fromNativeSeparators(dir)) {
             m_message->setText(QStringLiteral("Your current Claude Code account is already listed."));
             return;
         }

@@ -82,12 +82,27 @@ QString DefaultPaths::codexProfileDirForAccount(const QString &accountId, const 
     return QDir::toNativeSeparators(QDir(root).filePath(safeId));
 }
 
-QString DefaultPaths::defaultCodexDir(int accountIndex)
+QString DefaultPaths::defaultCodexDir(int accountIndex, const QString &accountId)
 {
-    if (accountIndex <= 0) {
-        return defaultCodexHome();
-    }
-    return QDir::toNativeSeparators(QDir::homePath() + QStringLiteral("/.codex-profiles/account-%1").arg(accountIndex + 1));
+    return codexProfileDirForAccount(accountId.trimmed().isEmpty()
+        ? QStringLiteral("account-%1").arg(accountIndex + 1) : accountId);
+}
+
+QString DefaultPaths::defaultClaudeHome()
+{
+    const auto configured = qEnvironmentVariable("CLAUDE_CONFIG_DIR").trimmed();
+    return QDir::toNativeSeparators(configured.isEmpty() ? QDir::home().filePath(QStringLiteral(".claude"))
+                                                       : QDir(configured).absolutePath());
+}
+
+QString DefaultPaths::claudeProfilesRootDir()
+{
+    return QDir::toNativeSeparators(QDir::home().filePath(QStringLiteral(".claude-profiles")));
+}
+
+QString DefaultPaths::claudeProfileDirForAccount(const QString &accountId)
+{
+    return QDir::toNativeSeparators(QDir(claudeProfilesRootDir()).filePath(accountId));
 }
 
 QString DefaultPaths::placeholderAgDir(int accountIndex)
@@ -119,22 +134,6 @@ QString DefaultPaths::placeholderCliHome(int accountIndex)
     return QStringLiteral(R"(...\.gemini-profiles\account-%1)").arg(accountIndex + 1);
 #else
     return QStringLiteral(".../.gemini-profiles/account-%1").arg(accountIndex + 1);
-#endif
-}
-
-QString DefaultPaths::placeholderCodexDir(int accountIndex)
-{
-    if (accountIndex <= 0) {
-#ifdef Q_OS_WIN
-        return QStringLiteral(R"(...\.codex)");
-#else
-        return QStringLiteral(".../.codex");
-#endif
-    }
-#ifdef Q_OS_WIN
-    return QStringLiteral(R"(...\.codex-profiles\account-%1)").arg(accountIndex + 1);
-#else
-    return QStringLiteral(".../.codex-profiles/account-%1").arg(accountIndex + 1);
 #endif
 }
 

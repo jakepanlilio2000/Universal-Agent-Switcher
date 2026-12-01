@@ -53,6 +53,7 @@ public:
     static std::optional<CodexSurface> installedCodexStartupSurface();
     static void launchStartupAgents(const QuotaStore &store);
     static QVector<uint32_t> findRunningCodexDesktopPids();
+    static std::optional<bool> closeCodexDesktop(QString &outError);
     static SwitchResult openOrFocusCodexSurface(CodexSurface surface,
                                                 uint32_t preferredPid = 0,
                                                 const QString &codexHomeDir = QString());

@@ -190,6 +190,13 @@ void ProfileSettingsDialog::setupUi()
                                                "are spent on the active eligible account. Requires a recent Codex CLI."));
     resetHint->setWordWrap(true);
     quota->addWidget(resetHint);
+    m_restartCodexDesktop = new QCheckBox(QStringLiteral("Restart Codex desktop when I switch accounts"), this);
+    m_restartCodexDesktop->setToolTip(QStringLiteral("A manual switch asks the running desktop app to quit, then reopens it with the selected sign-in."));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    quota->addWidget(m_restartCodexDesktop);
+#else
+    m_restartCodexDesktop->hide();
+#endif
 
     auto *startup = addSection(general, QStringLiteral("Launch"));
     auto *launchForm = addForm(startup);
@@ -274,6 +281,25 @@ void ProfileSettingsDialog::setupUi()
     accountActions->addWidget(add, 1, 0);
     accountActions->addWidget(scan, 1, 1);
     accounts->addLayout(accountActions);
+    auto *folders = addForm(addSection(accounts, QStringLiteral("Default account folders")));
+    const auto addFolder = [this, folders](const QString &label, const QString &path) {
+        auto *row = new QHBoxLayout;
+        auto *directory = new QLineEdit(path);
+        directory->setReadOnly(true);
+        directory->setToolTip(path);
+        auto *open = new QPushButton(QStringLiteral("Open folder"));
+        open->setAccessibleName(QStringLiteral("Open %1 folder").arg(label));
+        connect(open, &QPushButton::clicked, this, [this, path]() {
+            if (!QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+                QMessageBox::warning(this, QStringLiteral("Account folders"), QStringLiteral("Could not open %1.").arg(path));
+            }
+        });
+        row->addWidget(directory, 1);
+        row->addWidget(open);
+        folders->addRow(label, row);
+    };
+    addFolder(QStringLiteral("Codex profiles"), DefaultPaths::codexProfilesRootDir());
+    addFolder(QStringLiteral("Claude Code profiles"), DefaultPaths::claudeProfilesRootDir());
     m_scanStatusLabel = new QLabel;
     m_scanStatusLabel->setWordWrap(true);
     m_scanStatusLabel->hide();
@@ -484,7 +510,8 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
     auto *agLayout = new QHBoxLayout();
     item->agDirEdit = new QLineEdit(rowCard);
     const bool initialCodex = (snapshot && snapshot->isCodex());
-    item->agDirEdit->setPlaceholderText(initialCodex ? DefaultPaths::placeholderCodexDir(rowIndex) : DefaultPaths::placeholderAgDir(rowIndex));
+    item->agDirEdit->setPlaceholderText(initialCodex
+        ? DefaultPaths::defaultCodexDir(rowIndex, snapshot->providerAccountId) : DefaultPaths::placeholderAgDir(rowIndex));
     if (snapshot) {
         item->agDirEdit->setText(snapshot->agUserDir);
     }
@@ -500,7 +527,7 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
         const bool isCodex = rawPtrForProvider->providerCombo->currentData().toString() == QStringLiteral("codex");
         rawPtrForProvider->provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
         rawPtrForProvider->agDirEdit->setPlaceholderText(
-            isCodex ? DefaultPaths::placeholderCodexDir(rowIndex) : DefaultPaths::placeholderAgDir(rowIndex)
+            isCodex ? DefaultPaths::defaultCodexDir(rowIndex, rawPtrForProvider->providerAccountId) : DefaultPaths::placeholderAgDir(rowIndex)
         );
     });
 
@@ -559,7 +586,7 @@ void ProfileSettingsDialog::useDefaultPaths(int rowIndex)
         const bool isCodex = m_rows[rowIndex]->providerCombo &&
                              m_rows[rowIndex]->providerCombo->currentData().toString() == QStringLiteral("codex");
         if (isCodex) {
-            m_rows[rowIndex]->agDirEdit->setText(DefaultPaths::defaultCodexDir(rowIndex));
+            m_rows[rowIndex]->agDirEdit->setText(DefaultPaths::defaultCodexDir(rowIndex, m_rows[rowIndex]->providerAccountId));
             m_rows[rowIndex]->cliHomeEdit->clear();
         } else {
             m_rows[rowIndex]->agDirEdit->setText(DefaultPaths::defaultAgDir(rowIndex));
@@ -628,7 +655,8 @@ void ProfileSettingsDialog::removeRow(ProfileRowItem *targetItem)
             const int idx = static_cast<int>(i);
             const bool isCodex = m_rows[i]->providerCombo &&
                                  m_rows[i]->providerCombo->currentData().toString() == QStringLiteral("codex");
-            m_rows[i]->agDirEdit->setPlaceholderText(isCodex ? DefaultPaths::placeholderCodexDir(idx) : DefaultPaths::placeholderAgDir(idx));
+            m_rows[i]->agDirEdit->setPlaceholderText(isCodex
+                ? DefaultPaths::defaultCodexDir(idx, m_rows[i]->providerAccountId) : DefaultPaths::placeholderAgDir(idx));
             m_rows[i]->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(idx));
             if (m_rows[i]->useDefaultsBtn) {
                 m_rows[i]->useDefaultsBtn->disconnect();
@@ -816,6 +844,7 @@ void ProfileSettingsDialog::loadPreferences()
     const auto preferences = QuotaPreferences::load(*m_store);
     m_autoSwitchCodex->setChecked(preferences.autoSwitchCodex);
     m_autoResetCodex->setChecked(preferences.autoResetCodex);
+    m_restartCodexDesktop->setChecked(preferences.restartCodexDesktop);
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
     m_refreshSeconds->setValue(preferences.refreshSeconds);
@@ -960,7 +989,8 @@ void ProfileSettingsDialog::saveAndClose()
 
     if (m_store) {
         const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(),
-                                     m_refreshSeconds->value(), m_autoResetCodex->isChecked()};
+                                     m_refreshSeconds->value(), m_autoResetCodex->isChecked(),
+                                     m_restartCodexDesktop->isChecked()};
         const auto flag = [](const QCheckBox *checkbox) {
             return checkbox->isChecked() ? QStringLiteral("1") : QStringLiteral("0");
         };

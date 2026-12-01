@@ -2,6 +2,7 @@
 #include "core/DefaultPaths.hpp"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -9,6 +10,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <appmodel.h>
 #include <tlhelp32.h>
 #include <winternl.h>
 
@@ -804,6 +807,7 @@ QString IdeLauncher::codexSurfaceShortName(CodexSurface surface)
     }
 }
 
+#ifndef Q_OS_MACOS
 QString IdeLauncher::findCodexDesktopExecutable()
 {
 #ifdef Q_OS_WIN
@@ -827,16 +831,10 @@ QString IdeLauncher::findCodexDesktopExecutable()
             }
         }
     }
-#elif defined(Q_OS_MACOS)
-    for (const auto &applications : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
-        const auto exe = QDir(applications).filePath(QStringLiteral("Codex.app/Contents/MacOS/Codex"));
-        if (QFileInfo(exe).isExecutable()) {
-            return exe;
-        }
-    }
 #endif
     return QStandardPaths::findExecutable(QStringLiteral("chatgpt-desktop"));
 }
+#endif
 
 QString IdeLauncher::findCodexCliExecutable()
 {
@@ -1000,6 +998,11 @@ QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
 {
     QVector<uint32_t> pids;
 #ifdef Q_OS_WIN
+    DWORD currentSession = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &currentSession)) {
+        return pids;
+    }
+    const auto desktopPath = QDir::toNativeSeparators(QFileInfo(findCodexDesktopExecutable()).canonicalFilePath());
     HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (hSnap == INVALID_HANDLE_VALUE) {
         return pids;
@@ -1009,8 +1012,31 @@ QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
     if (Process32FirstW(hSnap, &pe)) {
         do {
             const QString exeName = QString::fromWCharArray(pe.szExeFile).toLower();
-            if (exeName == QStringLiteral("chatgpt.exe") || exeName == QStringLiteral("chatgpt-desktop.exe")) {
-                pids.append(static_cast<uint32_t>(pe.th32ProcessID));
+            if (exeName != QStringLiteral("chatgpt.exe") && exeName != QStringLiteral("chatgpt-desktop.exe")) {
+                continue;
+            }
+            DWORD session = 0;
+            if (!ProcessIdToSessionId(pe.th32ProcessID, &session) || session != currentSession) {
+                continue;
+            }
+            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!process) {
+                continue;
+            }
+            wchar_t family[128];
+            UINT32 length = 128;
+            const auto familyStatus = GetPackageFamilyName(process, &length, family);
+            bool matches = familyStatus == ERROR_SUCCESS
+                && QString::fromWCharArray(family).compare(QStringLiteral("OpenAI.Codex_2p2nqsd0c76g0"), Qt::CaseInsensitive) == 0;
+            if (!matches && familyStatus == APPMODEL_ERROR_NO_PACKAGE && !desktopPath.isEmpty()) {
+                wchar_t path[32768];
+                DWORD pathLength = 32768;
+                matches = QueryFullProcessImageNameW(process, 0, path, &pathLength)
+                    && desktopPath.compare(QString::fromWCharArray(path, pathLength), Qt::CaseInsensitive) == 0;
+            }
+            CloseHandle(process);
+            if (matches) {
+                pids.append(pe.th32ProcessID);
             }
         } while (Process32NextW(hSnap, &pe));
     }
@@ -1018,6 +1044,41 @@ QVector<uint32_t> IdeLauncher::findRunningCodexDesktopPids()
 #endif
     return pids;
 }
+
+#ifndef Q_OS_MACOS
+std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError)
+{
+#ifdef Q_OS_WIN
+    const auto running = findRunningCodexDesktopPids();
+    if (running.isEmpty()) {
+        return false;
+    }
+    const QSet<uint32_t> targets(running.cbegin(), running.cend());
+    EnumWindows([](HWND window, LPARAM context) -> BOOL {
+        const auto *pids = reinterpret_cast<const QSet<uint32_t> *>(context);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (pids->contains(pid) && !GetWindow(window, GW_OWNER) && GetWindowTextLengthW(window) > 0) {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&targets));
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 7000 && !QThread::currentThread()->isInterruptionRequested()) {
+        if (findRunningCodexDesktopPids().isEmpty()) {
+            return true;
+        }
+        QThread::msleep(100);
+    }
+    outError = QStringLiteral("Codex desktop is still open. Quit it to switch accounts.");
+    return std::nullopt;
+#else
+    Q_UNUSED(outError);
+    return false;
+#endif
+}
+#endif
 
 SwitchResult IdeLauncher::openOrFocusCodexSurface(CodexSurface surface,
                                                   uint32_t preferredPid,
@@ -1060,9 +1121,9 @@ SwitchResult IdeLauncher::openOrFocusCodexSurface(CodexSurface surface,
     const QString desktopExe = findCodexDesktopExecutable();
     if (!desktopExe.isEmpty()) {
 #ifdef Q_OS_MACOS
-        const QString bundleSuffix = QStringLiteral("/Contents/MacOS/Codex");
-        if (desktopExe.endsWith(bundleSuffix)) {
-            const auto bundle = desktopExe.chopped(bundleSuffix.size());
+        const auto bundleEnd = desktopExe.lastIndexOf(QStringLiteral("/Contents/MacOS/"));
+        if (bundleEnd >= 0) {
+            const auto bundle = desktopExe.left(bundleEnd);
             return QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-a"), bundle})
                 ? SwitchResult{SwitchAction::LaunchedNew, {}}
                 : SwitchResult{SwitchAction::Failed, QStringLiteral("Could not open Codex.app.")};

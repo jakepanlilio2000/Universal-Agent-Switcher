@@ -999,7 +999,8 @@ std::vector<CodexAuthSnapshot> CodexUsageClient::collectAllAuthSnapshots(const s
 bool CodexUsageClient::switchActiveCodexProfile(const QString &targetProfileDir,
                                                 const QString &targetAccountId,
                                                 QString &outError,
-                                                const QString &profilesRoot)
+                                                const QString &profilesRoot,
+                                                const std::function<bool(QString &)> &beforeSwitch)
 {
     outError.clear();
     if (targetAccountId.trimmed().isEmpty()) {
@@ -1021,6 +1022,9 @@ bool CodexUsageClient::switchActiveCodexProfile(const QString &targetProfileDir,
     const auto target = CodexParser::parseAuthJsonBytes(bytes);
     if (active.valid && sameCodexLogin(active, target) && !isNewerCodexLogin(target, active)) {
         return true;
+    }
+    if (beforeSwitch && !beforeSwitch(outError)) {
+        return false;
     }
     QFile activeFile(destPath);
     if (activeFile.exists()) {

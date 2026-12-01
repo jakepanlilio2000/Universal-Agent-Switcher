@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include "core/QuotaStore.hpp"
 #include "core/DefaultPaths.hpp"
@@ -106,7 +107,8 @@ public:
     static bool switchActiveCodexProfile(const QString &targetProfileDir,
                                          const QString &targetAccountId,
                                          QString &outError,
-                                         const QString &profilesRoot = DefaultPaths::codexProfilesRootDir());
+                                         const QString &profilesRoot = DefaultPaths::codexProfilesRootDir(),
+                                         const std::function<bool(QString &)> &beforeSwitch = {});
     static bool syncProfilesAndUsage(QuotaStore &store,
                                      QNetworkAccessManager &networkManager,
                                      bool forceNetworkPoll,

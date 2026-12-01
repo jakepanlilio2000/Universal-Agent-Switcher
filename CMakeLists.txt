@@ -51,6 +51,11 @@ target_link_libraries(gemini_core PUBLIC
 
 if(WIN32)
     target_link_libraries(gemini_core PUBLIC user32)
+elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(gemini_core PRIVATE src/core/CodexDesktopMac.mm)
+    set_property(TARGET gemini_core PROPERTY OBJCXX_STANDARD 20)
+    target_link_libraries(gemini_core PUBLIC "-framework AppKit")
 endif()
 
 add_library(gemini_collectors STATIC

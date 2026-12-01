@@ -34,6 +34,7 @@
 #include <QProcess>
 #include <QScrollArea>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
@@ -60,7 +61,8 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
 
     connect(m_poller.get(), &AntigravityPoller::quotas_updated, this, [this]() {
         reloadQuotas();
-        if (m_codexReset && m_quotaPreferences.autoResetCodex && !m_codexLogin && m_codexReset->check()) {
+        if (m_codexReset && m_quotaPreferences.autoResetCodex && !m_codexLogin
+            && !m_codexSwitchThread && m_codexReset->check()) {
             return;
         }
         maybeSwitchCodex();
@@ -218,6 +220,10 @@ TrayMonitorWindow::~TrayMonitorWindow()
 {
     m_chromaTimer.stop();
     m_refreshTimer.stop();
+    if (m_codexSwitchThread) {
+        m_codexSwitchThread->requestInterruption();
+        m_codexSwitchThread->wait();
+    }
     if (m_codexLogin) {
         m_codexLogin->blockSignals(true);
         m_codexLogin->kill();
@@ -1758,6 +1764,10 @@ void TrayMonitorWindow::showSignInMenu()
 
 void TrayMonitorWindow::startSignInCodexAccount(const QString &hintLabel)
 {
+    if (m_codexSwitchThread) {
+        showActivityBanner(QStringLiteral("A Codex account switch is in progress."), QStringLiteral("info"), 5000);
+        return;
+    }
     if (m_codexLogin) {
         showActivityBanner(QStringLiteral("A Codex sign-in is already open in your browser."), QStringLiteral("info"), 6000);
         return;
@@ -2004,6 +2014,11 @@ void TrayMonitorWindow::focusLiveProfile(const QString &accountEmail, const QStr
 
 void TrayMonitorWindow::switchToProfile(const QString &accountEmail, const QString &surfaceStr)
 {
+    switchProfile(accountEmail, surfaceStr, true);
+}
+
+void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString &surfaceStr, bool manual)
+{
     QString displayLabel = accountEmail;
     std::optional<ProfileSnapshot> targetSnap;
     if (m_store && !accountEmail.isEmpty()) {
@@ -2025,6 +2040,10 @@ void TrayMonitorWindow::switchToProfile(const QString &accountEmail, const QStri
     }
 
     if (targetSnap && targetSnap->isCodex()) {
+        if (m_codexSwitchThread) {
+            showActivityBanner(QStringLiteral("A Codex account switch is in progress."), QStringLiteral("info"), 5000);
+            return;
+        }
         if (surfaceStr.trimmed().compare(QStringLiteral("codex_signin"), Qt::CaseInsensitive) == 0 ||
             targetSnap->agUserDir.trimmed().isEmpty()) {
             startSignInCodexAccount(displayLabel);
@@ -2032,6 +2051,49 @@ void TrayMonitorWindow::switchToProfile(const QString &accountEmail, const QStri
         }
 
         m_lastCodexSwitchAttempt = QDateTime::currentSecsSinceEpoch();
+        const auto surface = IdeLauncher::codexSurfaceFromSetting(surfaceStr);
+        if (manual && m_quotaPreferences.restartCodexDesktop && surface == CodexSurface::DesktopApp && !m_codexLogin) {
+            struct Outcome {
+                bool switched{false};
+                bool restart{false};
+                QString error;
+            };
+            const auto outcome = std::make_shared<Outcome>();
+            const auto folder = targetSnap->agUserDir;
+            const auto accountId = targetSnap->providerAccountId;
+            auto *worker = QThread::create([outcome, folder, accountId] {
+                outcome->switched = CodexUsageClient::switchActiveCodexProfile(
+                    folder, accountId, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome](QString &error) {
+                        const auto closed = IdeLauncher::closeCodexDesktop(error);
+                        outcome->restart = closed.value_or(false);
+                        if (QThread::currentThread()->isInterruptionRequested()) {
+                            error = QStringLiteral("The Codex account switch was cancelled.");
+                            return false;
+                        }
+                        return closed.has_value();
+                    });
+            });
+            m_codexSwitchThread = worker;
+            if (m_codexReset) {
+                m_codexReset->cancel();
+            }
+            worker->setParent(this);
+            connect(worker, &QThread::finished, this, [this, outcome, displayLabel, surfaceStr] {
+                m_codexSwitchThread = nullptr;
+                if (outcome->switched) {
+                    finishCodexSwitch(displayLabel, surfaceStr, outcome->restart);
+                    return;
+                }
+                if (outcome->restart) {
+                    IdeLauncher::openOrFocusCodexSurface(CodexSurface::DesktopApp, 0, DefaultPaths::defaultCodexHome());
+                }
+                showActivityBanner(outcome->error, QStringLiteral("warning"), 8000);
+            });
+            connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+            showActivityBanner(QStringLiteral("Switching Codex to %1…").arg(displayLabel), QStringLiteral("info"), 8000);
+            worker->start();
+            return;
+        }
         QString switchErr;
         if (!CodexUsageClient::switchActiveCodexProfile(targetSnap->agUserDir, targetSnap->providerAccountId, switchErr)) {
             showActivityBanner(
@@ -2042,39 +2104,7 @@ void TrayMonitorWindow::switchToProfile(const QString &accountEmail, const QStri
             return;
         }
 
-        if (m_poller) {
-            m_poller->poll_now();
-        }
-        reloadQuotas();
-
-        if (surfaceStr.isEmpty() || surfaceStr == QStringLiteral("codex_default")) {
-            showActivityBanner(QStringLiteral("%1 is the default Codex account. Restart any open Codex sessions to apply it.")
-                                   .arg(displayLabel), QStringLiteral("success"), 8000);
-            return;
-        }
-
-        const CodexSurface codexSurf = IdeLauncher::codexSurfaceFromSetting(surfaceStr, CodexSurface::DesktopApp);
-        const SwitchResult res = IdeLauncher::openOrFocusCodexSurface(codexSurf, 0, DefaultPaths::defaultCodexHome());
-        const QString surfName = IdeLauncher::codexSurfaceDisplayName(codexSurf);
-        if (res.action == SwitchAction::Failed) {
-            showActivityBanner(
-                QStringLiteral("%1 is the default Codex account. %2").arg(displayLabel, res.errorMessage),
-                QStringLiteral("warning"),
-                6000
-            );
-        } else if (res.action == SwitchAction::FocusedExisting || codexSurf != CodexSurface::Cli) {
-            showActivityBanner(
-                QStringLiteral("%1 is the default Codex account. Restart %2 if it was already open.").arg(displayLabel, surfName),
-                QStringLiteral("info"),
-                8000
-            );
-        } else {
-            showActivityBanner(
-                QStringLiteral("Switched active Codex profile to %1 and opened %2.").arg(displayLabel, surfName),
-                QStringLiteral("success"),
-                5000
-            );
-        }
+        finishCodexSwitch(displayLabel, surfaceStr, false);
         return;
     }
 
@@ -2186,9 +2216,36 @@ void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
     switchToProfile(best->accountEmail, QString());
 }
 
+void TrayMonitorWindow::finishCodexSwitch(const QString &label, const QString &surface, bool restartDesktop)
+{
+    const bool setDefault = surface.isEmpty() || surface == QStringLiteral("codex_default");
+    if (setDefault && !restartDesktop) {
+        showActivityBanner(QStringLiteral("%1 is the default Codex account. Restart any open Codex sessions to apply it.")
+                               .arg(label), QStringLiteral("success"), 8000);
+    } else {
+        const auto codexSurface = IdeLauncher::codexSurfaceFromSetting(surface);
+        const auto result = IdeLauncher::openOrFocusCodexSurface(codexSurface, 0, DefaultPaths::defaultCodexHome());
+        const auto name = IdeLauncher::codexSurfaceDisplayName(codexSurface);
+        if (result.action == SwitchAction::Failed) {
+            showActivityBanner(QStringLiteral("%1 is the default Codex account. %2").arg(label, result.errorMessage),
+                               QStringLiteral("warning"), 6000);
+        } else if (result.action == SwitchAction::LaunchedNew && (restartDesktop || codexSurface == CodexSurface::Cli)) {
+            showActivityBanner(QStringLiteral("Switched active Codex profile to %1 and opened %2.").arg(label, name),
+                               QStringLiteral("success"), 5000);
+        } else {
+            showActivityBanner(QStringLiteral("%1 is the default Codex account. Restart %2 if it was already open.")
+                                   .arg(label, name), QStringLiteral("info"), 8000);
+        }
+    }
+    if (m_poller) {
+        m_poller->poll_now();
+    }
+    reloadQuotas();
+}
+
 void TrayMonitorWindow::maybeSwitchCodex()
 {
-    if (!m_quotaPreferences.autoSwitchCodex || m_codexLogin) {
+    if (!m_quotaPreferences.autoSwitchCodex || m_codexLogin || m_codexSwitchThread) {
         return;
     }
     const auto nowEpoch = QDateTime::currentSecsSinceEpoch();
@@ -2201,7 +2258,7 @@ void TrayMonitorWindow::maybeSwitchCodex()
     }
     if (const auto best = CodexUsageClient::selectAutoSwitchProfile(
             m_store->load_snapshots(), active.accountId, m_quotaPreferences)) {
-        switchToProfile(best->accountEmail, QStringLiteral("codex_default"));
+        switchProfile(best->accountEmail, QStringLiteral("codex_default"), false);
     }
 }
 

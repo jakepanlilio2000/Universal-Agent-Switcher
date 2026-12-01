@@ -1102,7 +1102,7 @@ bool QuotaStore::upsert_codex_profile(const QString &accountKey,
         const QString nextLabel = (existingLabel.isEmpty() || upgradeGenericWorkspaceLabel)
             ? label.trimmed()
             : existingLabel;
-        const QString nextDir = !nativeDir.isEmpty() ? nativeDir : existingDir;
+        const QString nextDir = existingDir.isEmpty() ? nativeDir : existingDir;
 
         QSqlQuery upd(db);
         upd.prepare(QStringLiteral(

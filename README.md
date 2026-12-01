@@ -73,6 +73,10 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
+On Windows and macOS, **Restart Codex desktop when I switch accounts** closes the running desktop app during a manual default or desktop switch and reopens it with the selected saved sign-in. The option is off by default. If Codex stays open, quit it and retry the switch.
+
+**Settings → Accounts → Default account folders** shows where saved Codex and Claude Code profiles live and opens each folder in your file manager.
+
 **Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption.
 
 Under **General → Launch**, you can open Codex or Claude Code whenever the switcher starts. The options appear when the corresponding agent is installed. Codex uses the desktop app when detected and the CLI otherwise. Claude Code opens in a terminal.

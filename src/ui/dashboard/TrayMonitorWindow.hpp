@@ -34,6 +34,7 @@
 class ClaudeAccountsWidget;
 class CodexResetClient;
 class QProcess;
+class QThread;
 
 class TrayMonitorWindow : public QWidget {
     Q_OBJECT
@@ -118,6 +119,8 @@ private:
     void showSignInMenu();
     bool importCodexLogin(const QString &path);
     void maybeSwitchCodex();
+    void switchProfile(const QString &accountEmail, const QString &surface, bool manual);
+    void finishCodexSwitch(const QString &label, const QString &surface, bool restartDesktop);
     void updateEffectiveOpacity();
     void updatePinButtonStyle();
     void updateStatusPillStyle(int readyCount, int totalCount, double avgFraction);
@@ -156,6 +159,7 @@ private:
     QPushButton *m_filterClaudeBtn{nullptr};
     ClaudeAccountsWidget *m_claudeAccounts{nullptr};
     QProcess *m_codexLogin{nullptr};
+    QThread *m_codexSwitchThread{nullptr};
     QPushButton *m_switchBestBtn{nullptr};
     QPushButton *m_signInBtn{nullptr};
     QPushButton *m_refreshBtn{nullptr};
