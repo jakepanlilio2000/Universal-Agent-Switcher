@@ -184,6 +184,12 @@ void ProfileSettingsDialog::setupUi()
     auto *quotaHint = new QLabel(QStringLiteral("A switch changes the account used by new Codex sessions."));
     quotaHint->setWordWrap(true);
     quota->addWidget(quotaHint);
+    m_autoResetCodex = new QCheckBox(QStringLiteral("Automatically redeem a free Codex reset"));
+    quota->addWidget(m_autoResetCodex);
+    auto *resetHint = new QLabel(QStringLiteral("Uses one reset granted today when both the 5-hour and weekly quotas "
+                                               "are spent on the active eligible account. Requires a recent Codex CLI."));
+    resetHint->setWordWrap(true);
+    quota->addWidget(resetHint);
 
     auto *startup = addSection(general, QStringLiteral("Launch"));
     auto *launchForm = addForm(startup);
@@ -809,6 +815,7 @@ void ProfileSettingsDialog::loadPreferences()
     }
     const auto preferences = QuotaPreferences::load(*m_store);
     m_autoSwitchCodex->setChecked(preferences.autoSwitchCodex);
+    m_autoResetCodex->setChecked(preferences.autoResetCodex);
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
     m_refreshSeconds->setValue(preferences.refreshSeconds);
@@ -952,7 +959,8 @@ void ProfileSettingsDialog::saveAndClose()
     }
 
     if (m_store) {
-        const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(), m_refreshSeconds->value()};
+        const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(),
+                                     m_refreshSeconds->value(), m_autoResetCodex->isChecked()};
         const auto flag = [](const QCheckBox *checkbox) {
             return checkbox->isChecked() ? QStringLiteral("1") : QStringLiteral("0");
         };

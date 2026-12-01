@@ -14,6 +14,7 @@ struct QuotaPreferences {
     bool autoSwitchCodex{false};
     int switchPercent{10};
     int refreshSeconds{minRefreshSeconds};
+    bool autoResetCodex{false};
 
     static QuotaPreferences load(const QuotaStore &store)
     {
@@ -24,7 +25,8 @@ struct QuotaPreferences {
             settings.value(QStringLiteral("autoSwitchCodex")).toBool(),
             std::clamp(settings.value(QStringLiteral("switchPercent")).toInt(10), 0, maxSwitchPercent),
             std::clamp(settings.value(QStringLiteral("refreshSeconds")).toInt(minRefreshSeconds),
-                       minRefreshSeconds, maxRefreshSeconds)
+                       minRefreshSeconds, maxRefreshSeconds),
+            settings.value(QStringLiteral("autoResetCodex")).toBool()
         };
     }
 
@@ -33,7 +35,8 @@ struct QuotaPreferences {
         const QJsonObject settings{
             {QStringLiteral("autoSwitchCodex"), autoSwitchCodex},
             {QStringLiteral("switchPercent"), switchPercent},
-            {QStringLiteral("refreshSeconds"), refreshSeconds}
+            {QStringLiteral("refreshSeconds"), refreshSeconds},
+            {QStringLiteral("autoResetCodex"), autoResetCodex}
         };
         return QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact));
     }

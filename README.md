@@ -73,6 +73,8 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
+**Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one free reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption. Provider-wide resets are applied by the providers.
+
 Under **General → Launch**, you can open Codex or Claude Code whenever the switcher starts. The options appear when the corresponding agent is installed. Codex uses the desktop app when detected and the CLI otherwise. Claude Code opens in a terminal.
 
 Under **Remote SSH**, see each checked host's connection result and last check time. Use **Check saved connections** to retry saved hosts. Save newly added hosts first.

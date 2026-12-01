@@ -99,6 +99,7 @@ private:
     QTreeWidget *m_remoteSshStatusTree{nullptr};
     QCheckBox *m_autostartCheckBox{nullptr};
     QCheckBox *m_autoSwitchCodex{nullptr};
+    QCheckBox *m_autoResetCodex{nullptr};
     QSpinBox *m_switchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};
     QComboBox *m_preferredSurfaceCombo{nullptr};

@@ -60,6 +60,8 @@ add_library(gemini_collectors STATIC
     src/collectors/gemini/CliTelemetryServer.cpp
     src/collectors/codex/CodexUsageClient.hpp
     src/collectors/codex/CodexUsageClient.cpp
+    src/collectors/codex/CodexResetClient.hpp
+    src/collectors/codex/CodexResetClient.cpp
     src/collectors/gemini/OAuthCredentialReader.hpp
     src/collectors/gemini/OAuthCredentialReader.cpp
     src/collectors/resets/ResetTracker.hpp

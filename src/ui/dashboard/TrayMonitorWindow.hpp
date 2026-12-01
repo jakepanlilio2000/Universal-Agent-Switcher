@@ -32,6 +32,7 @@
 #include "ui/dashboard/ThemePalette.hpp"
 
 class ClaudeAccountsWidget;
+class CodexResetClient;
 class QProcess;
 
 class TrayMonitorWindow : public QWidget {
@@ -137,6 +138,7 @@ private:
     int64_t m_lastCodexSwitchAttempt{0};
     std::unique_ptr<AntigravityPoller> m_poller;
     std::unique_ptr<CliTelemetryServer> m_telemetryServer;
+    std::unique_ptr<CodexResetClient> m_codexReset;
     std::unique_ptr<ResetTracker> m_resetTracker;
 
     QSystemTrayIcon *m_trayIcon{nullptr};

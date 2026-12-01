@@ -1,4 +1,5 @@
 #include "ui/dashboard/TrayMonitorWindow.hpp"
+#include "collectors/codex/CodexResetClient.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/AutostartManager.hpp"
 #include "core/DefaultPaths.hpp"
@@ -83,6 +84,9 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
 
     connect(m_poller.get(), &AntigravityPoller::quotas_updated, this, [this]() {
         reloadQuotas();
+        if (m_codexReset && m_quotaPreferences.autoResetCodex && !m_codexLogin && m_codexReset->check()) {
+            return;
+        }
         maybeSwitchCodex();
     });
     connect(m_poller.get(), &AntigravityPoller::poll_completed, this, [this]() {
@@ -123,6 +127,15 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
 
     connect(&m_refreshTimer, &QTimer::timeout, this, &TrayMonitorWindow::reloadQuotas);
     if (enableBackgroundCollectors) {
+        m_codexReset = std::make_unique<CodexResetClient>(m_store);
+        connect(m_codexReset.get(), &CodexResetClient::completed, this, [this](bool redeemed) {
+            if (redeemed) {
+                showActivityBanner(QStringLiteral("Redeemed a free Codex quota reset."), QStringLiteral("success"), 6000);
+                m_poller->poll_now();
+            } else {
+                maybeSwitchCodex();
+            }
+        });
         m_resetTracker = std::make_unique<ResetTracker>();
         connect(m_resetTracker.get(), &ResetTracker::updated, this, &TrayMonitorWindow::updateResetTrackers);
         m_poller->start();
@@ -2275,6 +2288,9 @@ void TrayMonitorWindow::openSettings()
             m_lastWarnedSshHost.clear();
             if (m_store) {
                 m_quotaPreferences = QuotaPreferences::load(*m_store);
+                if (m_codexReset && !m_quotaPreferences.autoResetCodex) {
+                    m_codexReset->cancel();
+                }
                 if (m_resetTracker) {
                     m_resetTracker->configure(ResetTrackers::load(*m_store), m_quotaPreferences.refreshSeconds);
                 }
