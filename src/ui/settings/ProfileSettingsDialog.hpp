@@ -18,6 +18,8 @@
 #include "collectors/resets/ResetTracker.hpp"
 
 class QListWidgetItem;
+class QTreeWidget;
+struct RemoteSshHostStatus;
 
 struct ProfileRowItem {
     QWidget *containerWidget{nullptr};
@@ -48,7 +50,7 @@ public:
     void triggerUseAllDefaults();
     QString scanStatusText() const;
     void reloadFromStore();
-    void setRemoteSshStatusSummary(const QString &text, bool isWarning = false, bool isSuccess = false);
+    void setRemoteSshStatuses(const std::vector<RemoteSshHostStatus> &statuses);
     bool remoteSshAutoDetectChecked() const;
     QString remoteSshHostsText() const;
     void setRemoteSshSettings(bool autoDetect, const QString &hosts);
@@ -66,6 +68,7 @@ signals:
     void codexSignInRequested();
     void dashboardPositionRequested(Qt::Corner corner);
     void resetDashboardPositionRequested();
+    void checkRemoteSshRequested();
 
 public slots:
     void addAccountRow(const ProfileSnapshot *snapshot = nullptr);
@@ -93,6 +96,7 @@ private:
     QCheckBox *m_remoteSshAutoCheckBox{nullptr};
     QLineEdit *m_remoteSshHostsEdit{nullptr};
     QLabel *m_remoteSshStatusLabel{nullptr};
+    QTreeWidget *m_remoteSshStatusTree{nullptr};
     QCheckBox *m_autostartCheckBox{nullptr};
     QCheckBox *m_autoSwitchCodex{nullptr};
     QSpinBox *m_switchPercent{nullptr};
@@ -103,6 +107,8 @@ private:
     QCheckBox *m_pinnedCheckBox{nullptr};
     QCheckBox *m_compactCheckBox{nullptr};
     QCheckBox *m_startHiddenCheckBox{nullptr};
+    QCheckBox *m_startCodexCheckBox{nullptr};
+    QCheckBox *m_startClaudeCheckBox{nullptr};
     QListWidgetItem *m_resetTrackersEntry{nullptr};
     std::array<QCheckBox *, ResetTrackers::sources.size()> m_resetTrackerEnabled{};
     std::array<QLineEdit *, ResetTrackers::sources.size()> m_resetTrackerUrl{};

@@ -1,6 +1,7 @@
 #include "ui/settings/ProfileSettingsDialog.hpp"
 #include "ui/dashboard/ThemePalette.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
+#include "collectors/gemini/AntigravityPoller.hpp"
 #include "core/AutostartManager.hpp"
 #include "core/IdeLauncher.hpp"
 #include "core/QuotaPreferences.hpp"
@@ -14,12 +15,16 @@
 #include <QFileDialog>
 #include <QFrame>
 #include <QEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QMessageBox>
 #include <QDialogButtonBox>
 #include <QListWidget>
+#include <QLocale>
 #include <QSet>
 #include <QStackedWidget>
+#include <QHeaderView>
+#include <QTreeWidget>
 #include <QUrl>
 #include <algorithm>
 
@@ -75,6 +80,8 @@ ProfileSettingsDialog::ProfileSettingsDialog(std::shared_ptr<QuotaStore> store, 
         "QListWidget#SettingsNavigation::item:hover { background: #1E293B; }"
         "QListWidget#SettingsNavigation::item:selected { background: #214384; color: white; }"
         "QListWidget#SettingsNavigation::item:focus { border-color: #93C5FD; }"
+        "QTreeWidget#RemoteSshStatus { background: #0C1423; color: #E2E8F0; border: 1px solid #3C4A60; }"
+        "QTreeWidget#RemoteSshStatus QHeaderView::section { background: #233149; color: #F1F5F9; padding: 4px; }"
         "QScrollArea { background: transparent; border: 0; }"
         "QScrollArea QWidget#SettingsPage { background: #111827; }"
         "QFrame#SettingsSection, QFrame#ProfileRowCard { background: #172235;"
@@ -186,6 +193,10 @@ void ProfileSettingsDialog::setupUi()
         m_preferredSurfaceCombo->addItem(IdeLauncher::surfaceDisplayName(surface), IdeLauncher::surfaceToSetting(surface));
     }
     launchForm->addRow(QStringLiteral("Default Gemini app"), m_preferredSurfaceCombo);
+    m_startCodexCheckBox = new QCheckBox(QStringLiteral("Open Codex when Universal Agent Switcher starts"));
+    launchForm->addRow(m_startCodexCheckBox);
+    m_startClaudeCheckBox = new QCheckBox(QStringLiteral("Open Claude Code when Universal Agent Switcher starts"));
+    launchForm->addRow(m_startClaudeCheckBox);
     m_startHiddenCheckBox = new QCheckBox(QStringLiteral("Hide the dashboard on launch"));
     m_startHiddenCheckBox->setToolTip(QStringLiteral("Requires a system tray."));
     launchForm->addRow(m_startHiddenCheckBox);
@@ -294,17 +305,33 @@ void ProfileSettingsDialog::setupUi()
     trackers->addWidget(trackerHint);
     trackers->addStretch();
 
-    auto *remote = addPage(QStringLiteral("Remote SSH"), QStringLiteral("Connect to supported workspaces using your existing SSH keys."));
+    auto *remote = addPage(QStringLiteral("Remote SSH"),
+                           QStringLiteral("Check Antigravity quota in VS Code Remote SSH workspaces using your existing SSH keys."));
     auto *ssh = addSection(remote, QStringLiteral("VS Code Remote SSH"));
     auto *sshForm = addForm(ssh);
     m_remoteSshAutoCheckBox = new QCheckBox(QStringLiteral("Detect active Remote SSH sessions"));
     sshForm->addRow(m_remoteSshAutoCheckBox);
     m_remoteSshHostsEdit = new QLineEdit;
     m_remoteSshHostsEdit->setPlaceholderText(QStringLiteral("user@server, other-host"));
+    m_remoteSshHostsEdit->setToolTip(QStringLiteral("Enter comma-separated SSH hosts or aliases. Save before checking newly added hosts."));
     sshForm->addRow(QStringLiteral("Additional hosts"), m_remoteSshHostsEdit);
-    m_remoteSshStatusLabel = new QLabel;
+    auto *checkSsh = new QPushButton(QStringLiteral("Check saved connections"));
+    connect(checkSsh, &QPushButton::clicked, this, &ProfileSettingsDialog::checkRemoteSshRequested);
+    ssh->addWidget(checkSsh, 0, Qt::AlignLeft);
+    m_remoteSshStatusLabel = new QLabel(QStringLiteral("No SSH connections checked yet."));
     m_remoteSshStatusLabel->setWordWrap(true);
     ssh->addWidget(m_remoteSshStatusLabel);
+    m_remoteSshStatusTree = new QTreeWidget;
+    m_remoteSshStatusTree->setObjectName(QStringLiteral("RemoteSshStatus"));
+    m_remoteSshStatusTree->setAccessibleName(QStringLiteral("Remote SSH connection results"));
+    m_remoteSshStatusTree->setHeaderLabels({QStringLiteral("Host"), QStringLiteral("Status"), QStringLiteral("Last checked")});
+    m_remoteSshStatusTree->setRootIsDecorated(false);
+    m_remoteSshStatusTree->setMinimumHeight(115);
+    m_remoteSshStatusTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_remoteSshStatusTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_remoteSshStatusTree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_remoteSshStatusTree->hide();
+    ssh->addWidget(m_remoteSshStatusTree);
     remote->addStretch();
 
     auto *about = addPage(QStringLiteral("About"),
@@ -664,22 +691,19 @@ void ProfileSettingsDialog::reloadFromStore()
     loadPreferences();
 }
 
-void ProfileSettingsDialog::setRemoteSshStatusSummary(const QString &text, bool isWarning, bool isSuccess)
+void ProfileSettingsDialog::setRemoteSshStatuses(const std::vector<RemoteSshHostStatus> &statuses)
 {
-    if (!m_remoteSshStatusLabel) {
-        return;
+    m_remoteSshStatusTree->clear();
+    const QLocale locale;
+    for (const auto &host : statuses) {
+        const auto checked = QDateTime::fromSecsSinceEpoch(host.updatedEpoch, Qt::UTC).toLocalTime();
+        const auto message = host.message.isEmpty() ? QStringLiteral("Unknown") : host.message;
+        auto *row = new QTreeWidgetItem(m_remoteSshStatusTree,
+            {host.host, message, locale.toString(checked, QLocale::ShortFormat)});
+        row->setToolTip(1, message);
     }
-    const QString effectiveText = text.trimmed().isEmpty()
-        ? QStringLiteral("Tracks active VS Code Remote-SSH workspaces automatically using your SSH keys.")
-        : text.trimmed();
-    m_remoteSshStatusLabel->setText(effectiveText);
-    if (isWarning) {
-        m_remoteSshStatusLabel->setStyleSheet(QStringLiteral("color: #F59E0B; font-size: 11px; font-weight: 600;"));
-    } else if (isSuccess) {
-        m_remoteSshStatusLabel->setStyleSheet(QStringLiteral("color: #34D399; font-size: 11px; font-weight: 600;"));
-    } else {
-        m_remoteSshStatusLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px;"));
-    }
+    m_remoteSshStatusLabel->setVisible(statuses.empty());
+    m_remoteSshStatusTree->setVisible(!statuses.empty());
 }
 
 bool ProfileSettingsDialog::remoteSshAutoDetectChecked() const
@@ -799,6 +823,14 @@ void ProfileSettingsDialog::loadPreferences()
     m_preferredSurfaceCombo->setCurrentIndex(m_preferredSurfaceCombo->findData(IdeLauncher::surfaceToSetting(surface)));
 
     QString value;
+    const auto codex = IdeLauncher::installedCodexStartupSurface();
+    m_startCodexCheckBox->setVisible(codex.has_value());
+    if (codex) {
+        m_startCodexCheckBox->setToolTip(IdeLauncher::codexSurfaceDisplayName(*codex));
+    }
+    m_startCodexCheckBox->setChecked(m_store->get_setting(IdeLauncher::codexStartupKey, value) && value == QStringLiteral("1"));
+    m_startClaudeCheckBox->setVisible(!IdeLauncher::findClaudeCliExecutable().isEmpty());
+    m_startClaudeCheckBox->setChecked(m_store->get_setting(IdeLauncher::claudeStartupKey, value) && value == QStringLiteral("1"));
     m_pinnedCheckBox->setChecked(!m_store->get_setting(QStringLiteral("widget_pinned"), value) || value == QStringLiteral("1"));
     m_compactCheckBox->setChecked(m_store->get_setting(QStringLiteral("widget_collapsed"), value) && value == QStringLiteral("1"));
     m_startHiddenCheckBox->setChecked(m_store->get_setting(QStringLiteral("widget_start_hidden"), value) && value == QStringLiteral("1"));
@@ -928,6 +960,8 @@ void ProfileSettingsDialog::saveAndClose()
                 {QStringLiteral("quota_preferences"), quota.serialized()},
                 {ResetTrackers::settingsKey, ResetTrackers::serialize(resetPreferences)},
                 {QStringLiteral("preferred_surface"), m_preferredSurfaceCombo->currentData().toString()},
+                {IdeLauncher::codexStartupKey, flag(m_startCodexCheckBox)},
+                {IdeLauncher::claudeStartupKey, flag(m_startClaudeCheckBox)},
                 {QStringLiteral("widget_pinned"), flag(m_pinnedCheckBox)},
                 {QStringLiteral("widget_collapsed"), flag(m_compactCheckBox)},
                 {QStringLiteral("widget_start_hidden"), flag(m_startHiddenCheckBox)},

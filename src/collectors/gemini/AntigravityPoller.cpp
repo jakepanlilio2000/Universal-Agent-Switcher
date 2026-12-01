@@ -1917,6 +1917,12 @@ void AntigravityPollerWorker::poll_now()
     performBackgroundPoll();
 }
 
+void AntigravityPollerWorker::poll_remote_ssh_now()
+{
+    m_forceRemoteSshNow = true;
+    performRemoteSshPoll();
+}
+
 void AntigravityPollerWorker::registerPendingProfileDir(const QString &userDataDir)
 {
     if (thread() != QThread::currentThread()) {
@@ -3682,6 +3688,7 @@ AntigravityPoller::AntigravityPoller(std::shared_ptr<QuotaStore> store, QObject 
     connect(&m_workerThread, &QThread::started, m_worker, &AntigravityPollerWorker::start);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(this, &AntigravityPoller::poll_now_requested, m_worker, &AntigravityPollerWorker::poll_now);
+    connect(this, &AntigravityPoller::poll_remote_ssh_now_requested, m_worker, &AntigravityPollerWorker::poll_remote_ssh_now);
     connect(this, &AntigravityPoller::register_pending_dir_requested, m_worker, &AntigravityPollerWorker::registerPendingProfileDir);
     connect(m_worker, &AntigravityPollerWorker::quotas_updated, this, &AntigravityPoller::quotas_updated);
     connect(m_worker, &AntigravityPollerWorker::profile_auto_added, this, &AntigravityPoller::profile_auto_added);
@@ -3754,6 +3761,11 @@ std::vector<RemoteSshHostStatus> AntigravityPoller::remoteSshStatuses() const
 void AntigravityPoller::poll_now()
 {
     emit poll_now_requested();
+}
+
+void AntigravityPoller::poll_remote_ssh_now()
+{
+    emit poll_remote_ssh_now_requested();
 }
 
 void AntigravityPoller::registerPendingProfileDir(const QString &userDataDir)

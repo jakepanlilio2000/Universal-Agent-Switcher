@@ -827,6 +827,13 @@ QString IdeLauncher::findCodexDesktopExecutable()
             }
         }
     }
+#elif defined(Q_OS_MACOS)
+    for (const auto &applications : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
+        const auto exe = QDir(applications).filePath(QStringLiteral("Codex.app/Contents/MacOS/Codex"));
+        if (QFileInfo(exe).isExecutable()) {
+            return exe;
+        }
+    }
 #endif
     return QStandardPaths::findExecutable(QStringLiteral("chatgpt-desktop"));
 }
@@ -873,8 +880,38 @@ QString IdeLauncher::findCodexCliExecutable()
             }
         }
     }
-#endif
     return QString();
+#else
+    QStringList locations{QDir::home().filePath(QStringLiteral(".local/bin"))};
+#ifdef Q_OS_MACOS
+    locations << QStringLiteral("/opt/homebrew/bin") << QStringLiteral("/usr/local/bin");
+#endif
+    return QStandardPaths::findExecutable(QStringLiteral("codex"), locations);
+#endif
+}
+
+std::optional<CodexSurface> IdeLauncher::installedCodexStartupSurface()
+{
+    if (!findCodexDesktopExecutable().isEmpty()) {
+        return CodexSurface::DesktopApp;
+    }
+    if (!findCodexCliExecutable().isEmpty()) {
+        return CodexSurface::Cli;
+    }
+    return std::nullopt;
+}
+
+void IdeLauncher::launchStartupAgents(const QuotaStore &store)
+{
+    QString enabled;
+    if (store.get_setting(codexStartupKey, enabled) && enabled == QStringLiteral("1")) {
+        if (const auto surface = installedCodexStartupSurface()) {
+            openOrFocusCodexSurface(*surface);
+        }
+    }
+    if (store.get_setting(claudeStartupKey, enabled) && enabled == QStringLiteral("1")) {
+        launchAgentTerminal(findClaudeCliExecutable(), {});
+    }
 }
 
 QString IdeLauncher::findClaudeCliExecutable()
@@ -1022,6 +1059,15 @@ SwitchResult IdeLauncher::openOrFocusCodexSurface(CodexSurface surface,
 
     const QString desktopExe = findCodexDesktopExecutable();
     if (!desktopExe.isEmpty()) {
+#ifdef Q_OS_MACOS
+        const QString bundleSuffix = QStringLiteral("/Contents/MacOS/Codex");
+        if (desktopExe.endsWith(bundleSuffix)) {
+            const auto bundle = desktopExe.chopped(bundleSuffix.size());
+            return QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-a"), bundle})
+                ? SwitchResult{SwitchAction::LaunchedNew, {}}
+                : SwitchResult{SwitchAction::Failed, QStringLiteral("Could not open Codex.app.")};
+        }
+#endif
         if (QProcess::startDetached(desktopExe, {})) {
             return {SwitchAction::LaunchedNew, QString()};
         }

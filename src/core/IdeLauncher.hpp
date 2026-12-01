@@ -34,6 +34,9 @@ struct SwitchResult {
 
 class IdeLauncher {
 public:
+    static inline const QString codexStartupKey = QStringLiteral("launch_codex_on_startup");
+    static inline const QString claudeStartupKey = QStringLiteral("launch_claude_on_startup");
+
     static QString surfaceToSetting(AntigravitySurface surface);
     static AntigravitySurface surfaceFromSetting(const QString &value,
                                                  AntigravitySurface fallback = AntigravitySurface::Ide);
@@ -47,6 +50,8 @@ public:
     static QString codexSurfaceShortName(CodexSurface surface);
     static QString findCodexDesktopExecutable();
     static QString findCodexCliExecutable();
+    static std::optional<CodexSurface> installedCodexStartupSurface();
+    static void launchStartupAgents(const QuotaStore &store);
     static QVector<uint32_t> findRunningCodexDesktopPids();
     static SwitchResult openOrFocusCodexSurface(CodexSurface surface,
                                                 uint32_t preferredPid = 0,

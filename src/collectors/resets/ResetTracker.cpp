@@ -5,11 +5,23 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
+#include <QSslSocket>
+#include <QStandardPaths>
 #include <algorithm>
 
 namespace {
 constexpr int minimumRefreshSeconds = 60;
 constexpr int maxResponseBytes = 512 * 1024;
+
+void cancelRequest(QObject *request)
+{
+    if (auto *reply = qobject_cast<QNetworkReply *>(request)) {
+        reply->abort();
+    } else if (auto *process = qobject_cast<QProcess *>(request)) {
+        process->kill();
+    }
+}
 
 QDateTime timestamp(const QJsonValue &value)
 {
@@ -103,6 +115,10 @@ ResetTracker::~ResetTracker()
     for (const auto &feed : m_feeds) {
         if (feed.request) {
             feed.request->disconnect(this);
+            cancelRequest(feed.request);
+            if (auto *process = qobject_cast<QProcess *>(feed.request.data())) {
+                process->waitForFinished(1000);
+            }
         }
     }
 }
@@ -117,9 +133,7 @@ void ResetTracker::configure(const ResetTrackers::Preferences &preferences, int 
         auto &feed = m_feeds[i];
         const auto previousRequest = feed.request;
         feed = {};
-        if (previousRequest) {
-            previousRequest->abort();
-        }
+        cancelRequest(previousRequest);
         const auto &preference = preferences[i];
         if (preference.enabled) {
             feed.url = preference.customUrl.isEmpty() ? ResetTrackers::sources[i].endpoint
@@ -153,57 +167,109 @@ void ResetTracker::refresh()
             || (feed.lastRequest.isValid() && feed.lastRequest.elapsed() < minimumRefreshSeconds * 1000)) {
             continue;
         }
-        const bool custom = !m_preferences[i].customUrl.isEmpty();
-        QNetworkRequest request(feed.url);
-        request.setRawHeader("Accept", "application/json");
-        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Universal-Agent-Switcher"));
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
-        auto *reply = m_network.get(request);
-        feed.request = reply;
         feed.lastRequest.start();
         feed.status.loading = true;
         started = true;
-        reply->setReadBufferSize(maxResponseBytes + 1);
-        connect(reply, &QNetworkReply::readyRead, reply, [reply]() {
-            if (reply->bytesAvailable() > maxResponseBytes) {
-                reply->abort();
-            }
-        });
-        QTimer::singleShot(15000, reply, [reply]() {
-            if (reply->isRunning()) {
-                reply->abort();
-            }
-        });
-        connect(reply, &QNetworkReply::finished, this, [this, i, custom, reply]() {
-            reply->deleteLater();
-            auto &current = m_feeds[i];
-            if (current.request != reply) {
-                return;
-            }
-            current.request.clear();
-            auto &status = current.status;
-            status.loading = false;
-            if (reply->error() == QNetworkReply::NoError && reply->bytesAvailable() <= maxResponseBytes) {
-                const auto result = readAnnouncement(ResetTrackers::sources[i].provider, custom, reply->readAll());
-                if (result.lastReset.isValid() || result.scheduledReset.isValid()) {
-                    status.announcement = result;
-                    status.error.clear();
-                    emit updated();
-                    return;
-                }
-                status.error = QStringLiteral("No valid reset dates in the API response");
-            } else {
-                status.error = QStringLiteral("Tracker unavailable");
-            }
-            emit updated();
-        });
+        startRequest(i, !m_preferences[i].customUrl.isEmpty());
     }
     if (started) {
         emit updated();
     }
+}
+
+void ResetTracker::startRequest(size_t index, bool custom)
+{
+    auto &feed = m_feeds[index];
+#ifdef Q_OS_LINUX
+    if (feed.url.scheme() == QStringLiteral("https") && !QSslSocket::supportsSsl()) {
+        // Portable Qt builds can fail to initialize the host's OpenSSL backend.
+        const auto curl = QStandardPaths::findExecutable(QStringLiteral("curl"));
+        if (curl.isEmpty()) {
+            feed.status.loading = false;
+            feed.status.error = QStringLiteral("HTTPS requires curl when Qt TLS is unavailable");
+            return;
+        }
+        auto *process = new QProcess(this);
+        feed.request = process;
+        connect(process, &QProcess::readyReadStandardOutput, process, [process]() {
+            if (process->bytesAvailable() > maxResponseBytes) {
+                process->kill();
+            }
+        });
+        connect(process, &QProcess::errorOccurred, this, [this, index, custom, process](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) {
+                finishRequest(index, process, custom, std::nullopt);
+            }
+        });
+        connect(process, &QProcess::finished, this, [this, index, custom, process](int exitCode, QProcess::ExitStatus status) {
+            std::optional<QByteArray> response;
+            if (exitCode == 0 && status == QProcess::NormalExit && process->bytesAvailable() <= maxResponseBytes) {
+                response = process->readAllStandardOutput();
+            }
+            finishRequest(index, process, custom, response);
+        });
+        process->start(curl, {
+            QStringLiteral("--disable"), QStringLiteral("--silent"), QStringLiteral("--fail"), QStringLiteral("--globoff"),
+            QStringLiteral("--location"), QStringLiteral("--max-redirs"), QStringLiteral("5"),
+            QStringLiteral("--proto"), QStringLiteral("=https"), QStringLiteral("--proto-redir"), QStringLiteral("=https"),
+            QStringLiteral("--max-time"), QStringLiteral("15"), QStringLiteral("--max-filesize"), QString::number(maxResponseBytes),
+            QStringLiteral("--user-agent"), QStringLiteral("Universal-Agent-Switcher"),
+            QStringLiteral("--header"), QStringLiteral("Accept: application/json"),
+            QStringLiteral("--url"), feed.url.toString(QUrl::FullyEncoded)});
+        return;
+    }
+#endif
+    QNetworkRequest request(feed.url);
+    request.setRawHeader("Accept", "application/json");
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Universal-Agent-Switcher"));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    auto *reply = m_network.get(request);
+    feed.request = reply;
+    reply->setReadBufferSize(maxResponseBytes + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply]() {
+        if (reply->bytesAvailable() > maxResponseBytes) {
+            reply->abort();
+        }
+    });
+    QTimer::singleShot(15000, reply, [reply]() {
+        if (reply->isRunning()) {
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, index, custom, reply]() {
+        std::optional<QByteArray> response;
+        if (reply->error() == QNetworkReply::NoError && reply->bytesAvailable() <= maxResponseBytes) {
+            response = reply->readAll();
+        }
+        finishRequest(index, reply, custom, response);
+    });
+}
+
+void ResetTracker::finishRequest(size_t index, QObject *request, bool custom, const std::optional<QByteArray> &response)
+{
+    request->deleteLater();
+    auto &current = m_feeds[index];
+    if (current.request != request) {
+        return;
+    }
+    current.request.clear();
+    auto &status = current.status;
+    status.loading = false;
+    if (response) {
+        const auto result = readAnnouncement(ResetTrackers::sources[index].provider, custom, *response);
+        if (result.lastReset.isValid() || result.scheduledReset.isValid()) {
+            status.announcement = result;
+            status.error.clear();
+        } else {
+            status.error = QStringLiteral("No valid reset dates in the API response");
+        }
+    } else {
+        status.error = QStringLiteral("Tracker unavailable");
+    }
+    emit updated();
 }
 
 const ResetTrackers::Status &ResetTracker::status(size_t index) const

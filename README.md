@@ -47,6 +47,8 @@ On a fresh Windows installation, both options start unchecked. In stable 0.1.1 a
 
 The glibc archives target glibc 2.34 or newer and use the host's graphics and desktop libraries. Minimal installations may need OpenGL, XCB, libproxy, Kerberos GSSAPI, 16-bit PCRE2, and SQLite packages in addition to the desktop session.
 
+On Linux, reset trackers use the system's curl for HTTPS if the Qt TLS backend cannot start. Install curl and the distribution's CA certificates if you use a minimal system.
+
 Use the musl archive on Alpine and install these packages as root.
 
 ~~~sh
@@ -71,9 +73,13 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
+Under **General → Launch**, you can open Codex or Claude Code whenever the switcher starts. The options appear when the corresponding agent is installed. Codex uses the desktop app when detected and the CLI otherwise. Claude Code opens in a terminal.
+
+Under **Remote SSH**, see each checked host's connection result and last check time. Use **Check saved connections** to retry saved hosts. Save newly added hosts first.
+
 ### Public reset trackers
 
-All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements in **Overview** and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
+All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements and how long ago each reset happened in **Overview** and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
 
 Leave **Custom API URL** blank to use the built-in source, or enter an HTTP or HTTPS endpoint that returns a JSON object with `lastResetAt`, `nextResetAt`, or both. Use ISO 8601 timestamps with a time zone. Optionally return `"resetType": "banked"` and `usableUntil` for a reset users can redeem. The app sends a GET request without account credentials. Automatic tracker refreshes are at least one minute apart.
 

@@ -40,6 +40,30 @@
 namespace {
 constexpr int dashboardWidth = 448;
 const QString appTitle = QStringLiteral("Universal Agent Switcher");
+
+QString resetAge(const QDateTime &reset, const QDateTime &now)
+{
+    if (reset > now) {
+        return {};
+    }
+    const auto days = reset.secsTo(now) / (24 * 60 * 60);
+    if (days == 0) {
+        return QStringLiteral("Less than a day ago");
+    }
+    const auto date = reset.toUTC().date();
+    int months = (now.date().year() - date.year()) * 12 + now.date().month() - date.month();
+    if (reset.toUTC().addMonths(months) > now) {
+        --months;
+    }
+    if (months > 0) {
+        return (months == 1 ? QStringLiteral("%1 month ago") : QStringLiteral("%1 months ago")).arg(months);
+    }
+    const auto weeks = days / 7;
+    if (weeks > 0) {
+        return (weeks == 1 ? QStringLiteral("%1 week ago") : QStringLiteral("%1 weeks ago")).arg(weeks);
+    }
+    return (days == 1 ? QStringLiteral("%1 day ago") : QStringLiteral("%1 days ago")).arg(days);
+}
 }
 
 TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
@@ -602,6 +626,7 @@ void TrayMonitorWindow::updateResetTrackers()
     }
     bool showPanel = false;
     const QLocale locale;
+    const auto now = QDateTime::currentDateTimeUtc();
     const auto localTime = [&locale](const QDateTime &time) {
         return locale.toString(time.toLocalTime(), QLocale::ShortFormat).toHtmlEscaped();
     };
@@ -622,8 +647,12 @@ void TrayMonitorWindow::updateResetTrackers()
         if (reset.lastReset.isValid()) {
             parts.append((reset.banked ? QStringLiteral("Banked reset %1") : QStringLiteral("Last reset %1"))
                              .arg(localTime(reset.lastReset)));
+            const auto elapsed = resetAge(reset.lastReset, now);
+            if (!elapsed.isEmpty()) {
+                parts.append(elapsed);
+            }
             if (reset.banked && reset.redeemBy.isValid()) {
-                const bool expired = reset.redeemBy <= QDateTime::currentDateTimeUtc();
+                const bool expired = reset.redeemBy <= now;
                 parts.append((expired ? QStringLiteral("Expired %1") : QStringLiteral("Redeem by %1"))
                                  .arg(localTime(reset.redeemBy)));
             }
@@ -2290,43 +2319,15 @@ void TrayMonitorWindow::openSettings()
         });
         connect(m_settingsDialog, &ProfileSettingsDialog::dashboardPositionRequested, this, &TrayMonitorWindow::snapToCorner);
         connect(m_settingsDialog, &ProfileSettingsDialog::resetDashboardPositionRequested, this, &TrayMonitorWindow::resetFloatingPosition);
+        connect(m_settingsDialog, &ProfileSettingsDialog::checkRemoteSshRequested,
+                m_poller.get(), &AntigravityPoller::poll_remote_ssh_now);
     } else {
         m_settingsDialog->reloadFromStore();
     }
 
-    QString summaryText;
-    bool isWarning = false;
-    bool isSuccess = false;
     if (m_poller) {
-        const auto sshStatuses = m_poller->remoteSshStatuses();
-        for (const auto &st : sshStatuses) {
-            if (st.authRequired) {
-                summaryText = QStringLiteral("SSH key sign-in needed for %1 \u2014 add your SSH public key to the remote server.")
-                    .arg(st.host);
-                isWarning = true;
-                break;
-            }
-        }
-        if (!isWarning && !sshStatuses.empty()) {
-            QStringList connectedHosts;
-            QStringList errorMsgs;
-            for (const auto &st : sshStatuses) {
-                if (st.connected) {
-                    connectedHosts.append(st.host);
-                } else if (!st.message.isEmpty()) {
-                    errorMsgs.append(st.message);
-                }
-            }
-            if (!connectedHosts.isEmpty()) {
-                summaryText = QStringLiteral("Connected to %1").arg(connectedHosts.join(QStringLiteral(", ")));
-                isSuccess = true;
-            } else if (!errorMsgs.isEmpty()) {
-                summaryText = errorMsgs.first();
-                isWarning = true;
-            }
-        }
+        m_settingsDialog->setRemoteSshStatuses(m_poller->remoteSshStatuses());
     }
-    m_settingsDialog->setRemoteSshStatusSummary(summaryText, isWarning, isSuccess);
     m_settingsDialog->show();
     m_settingsDialog->raise();
     m_settingsDialog->activateWindow();
@@ -2339,6 +2340,9 @@ void TrayMonitorWindow::onRemoteSshStatusChanged()
     }
 
     const auto statuses = m_poller->remoteSshStatuses();
+    if (m_settingsDialog && m_settingsDialog->isVisible()) {
+        m_settingsDialog->setRemoteSshStatuses(statuses);
+    }
     QString warnHost;
     for (const auto &st : statuses) {
         if (st.authRequired) {
@@ -2356,14 +2360,6 @@ void TrayMonitorWindow::onRemoteSshStatusChanged()
                 9000
             );
         }
-        if (m_settingsDialog && m_settingsDialog->isVisible()) {
-            m_settingsDialog->setRemoteSshStatusSummary(
-                QStringLiteral("SSH key sign-in needed for %1 \u2014 add your SSH public key to the remote server.")
-                    .arg(warnHost),
-                true,
-                false
-            );
-        }
         return;
     }
 
@@ -2376,21 +2372,6 @@ void TrayMonitorWindow::onRemoteSshStatusChanged()
         }
     }
 
-    if (m_settingsDialog && m_settingsDialog->isVisible() && !statuses.empty()) {
-        QStringList connectedHosts;
-        for (const auto &st : statuses) {
-            if (st.connected) {
-                connectedHosts.append(st.host);
-            }
-        }
-        if (!connectedHosts.isEmpty()) {
-            m_settingsDialog->setRemoteSshStatusSummary(
-                QStringLiteral("Connected to %1").arg(connectedHosts.join(QStringLiteral(", "))),
-                false,
-                true
-            );
-        }
-    }
 }
 
 void TrayMonitorWindow::closeEvent(QCloseEvent *event)

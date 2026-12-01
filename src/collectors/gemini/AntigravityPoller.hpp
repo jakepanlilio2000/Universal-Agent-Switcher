@@ -131,6 +131,7 @@ public slots:
     void start();
     void stop();
     void poll_now();
+    void poll_remote_ssh_now();
     void registerPendingProfileDir(const QString &userDataDir);
 
 signals:
@@ -236,10 +237,12 @@ public:
 
 public slots:
     void poll_now();
+    void poll_remote_ssh_now();
     void registerPendingProfileDir(const QString &userDataDir);
 
 signals:
     void poll_now_requested();
+    void poll_remote_ssh_now_requested();
     void register_pending_dir_requested(const QString &userDataDir);
     void quotas_updated();
     void profile_auto_added(const QString &accountEmail);

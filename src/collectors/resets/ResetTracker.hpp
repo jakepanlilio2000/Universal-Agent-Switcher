@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <array>
+#include <optional>
 
 class QNetworkReply;
 class QuotaStore;
@@ -82,10 +83,13 @@ signals:
 private:
     struct Feed {
         QUrl url;
-        QPointer<QNetworkReply> request;
+        QPointer<QObject> request;
         QElapsedTimer lastRequest;
         ResetTrackers::Status status;
     };
+
+    void finishRequest(size_t index, QObject *request, bool custom, const std::optional<QByteArray> &response);
+    void startRequest(size_t index, bool custom);
 
     ResetTrackers::Preferences m_preferences;
     std::array<Feed, ResetTrackers::sources.size()> m_feeds;
