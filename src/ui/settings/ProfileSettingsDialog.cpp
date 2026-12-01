@@ -271,6 +271,29 @@ void ProfileSettingsDialog::setupUi()
     accounts->addWidget(defaults, 0, Qt::AlignLeft);
     accounts->addStretch();
 
+    auto *trackers = addPage(QStringLiteral("Reset trackers"),
+                             QStringLiteral("Show public reset announcements on the dashboard. These are separate from your account quota countdowns."));
+    m_resetTrackersEntry = navigation->item(navigation->count() - 1);
+    for (size_t i = 0; i < ResetTrackers::sources.size(); ++i) {
+        const auto &source = ResetTrackers::sources[i];
+        auto *form = addForm(addSection(trackers, source.label));
+        auto *enabled = new QCheckBox(QStringLiteral("Show %1 reset tracker").arg(source.label));
+        auto *url = new QLineEdit;
+        url->setAccessibleName(QStringLiteral("%1 custom API URL").arg(source.label));
+        url->setPlaceholderText(source.endpoint.toString());
+        url->setClearButtonEnabled(true);
+        url->setEnabled(false);
+        connect(enabled, &QCheckBox::toggled, url, &QWidget::setEnabled);
+        m_resetTrackerEnabled[i] = enabled;
+        m_resetTrackerUrl[i] = url;
+        form->addRow(enabled);
+        form->addRow(QStringLiteral("Custom API URL"), url);
+    }
+    auto *trackerHint = new QLabel(QStringLiteral("Leave the URL blank to use the built-in tracker. A custom API must return JSON with lastResetAt or nextResetAt in ISO 8601 format, including a time zone."));
+    trackerHint->setWordWrap(true);
+    trackers->addWidget(trackerHint);
+    trackers->addStretch();
+
     auto *remote = addPage(QStringLiteral("Remote SSH"), QStringLiteral("Connect to supported workspaces using your existing SSH keys."));
     auto *ssh = addSection(remote, QStringLiteral("VS Code Remote SSH"));
     auto *sshForm = addForm(ssh);
@@ -765,6 +788,11 @@ void ProfileSettingsDialog::loadPreferences()
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
     m_refreshSeconds->setValue(preferences.refreshSeconds);
+    const auto resetPreferences = ResetTrackers::load(*m_store);
+    for (size_t i = 0; i < resetPreferences.size(); ++i) {
+        m_resetTrackerEnabled[i]->setChecked(resetPreferences[i].enabled);
+        m_resetTrackerUrl[i]->setText(resetPreferences[i].customUrl);
+    }
     QString preferredSurface;
     m_store->get_setting(QStringLiteral("preferred_surface"), preferredSurface);
     const auto surface = IdeLauncher::surfaceFromSetting(preferredSurface, IdeLauncher::defaultPreferredSurface());
@@ -826,6 +854,21 @@ void ProfileSettingsDialog::loadPreferences()
 
 void ProfileSettingsDialog::saveAndClose()
 {
+    ResetTrackers::Preferences resetPreferences;
+    for (size_t i = 0; i < resetPreferences.size(); ++i) {
+        auto &preference = resetPreferences[i];
+        preference = {m_resetTrackerEnabled[i]->isChecked(), m_resetTrackerUrl[i]->text().trimmed()};
+        if (preference.enabled && !preference.customUrl.isEmpty()
+            && ResetTrackers::parseEndpoint(preference.customUrl).isEmpty()) {
+            m_resetTrackersEntry->listWidget()->setCurrentItem(m_resetTrackersEntry);
+            QMessageBox::warning(this, QStringLiteral("Reset trackers"),
+                                 QStringLiteral("Enter a valid HTTP or HTTPS URL for %1 without a username, password, or fragment.")
+                                     .arg(ResetTrackers::sources[i].label));
+            m_resetTrackerUrl[i]->setFocus();
+            return;
+        }
+    }
+
     std::vector<std::pair<ProfileRowItem *, ProfileConfig>> edits;
     QSet<QString> accountKeys;
     for (const auto &row : m_rows) {
@@ -883,6 +926,7 @@ void ProfileSettingsDialog::saveAndClose()
         };
         if (!m_store->set_settings({
                 {QStringLiteral("quota_preferences"), quota.serialized()},
+                {ResetTrackers::settingsKey, ResetTrackers::serialize(resetPreferences)},
                 {QStringLiteral("preferred_surface"), m_preferredSurfaceCombo->currentData().toString()},
                 {QStringLiteral("widget_pinned"), flag(m_pinnedCheckBox)},
                 {QStringLiteral("widget_collapsed"), flag(m_compactCheckBox)},

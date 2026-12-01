@@ -15,6 +15,9 @@
 #include <cstdint>
 #include "core/QuotaStore.hpp"
 #include "core/DefaultPaths.hpp"
+#include "collectors/resets/ResetTracker.hpp"
+
+class QListWidgetItem;
 
 struct ProfileRowItem {
     QWidget *containerWidget{nullptr};
@@ -100,6 +103,9 @@ private:
     QCheckBox *m_pinnedCheckBox{nullptr};
     QCheckBox *m_compactCheckBox{nullptr};
     QCheckBox *m_startHiddenCheckBox{nullptr};
+    QListWidgetItem *m_resetTrackersEntry{nullptr};
+    std::array<QCheckBox *, ResetTrackers::sources.size()> m_resetTrackerEnabled{};
+    std::array<QLineEdit *, ResetTrackers::sources.size()> m_resetTrackerUrl{};
     std::vector<std::unique_ptr<ProfileRowItem>> m_rows;
     struct DeletedProfileEntry {
         QString key;

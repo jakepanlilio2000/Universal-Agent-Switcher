@@ -25,7 +25,9 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGuiApplication>
+#include <QLocale>
 #include <QScreen>
 #include <QCursor>
 #include <QProcess>
@@ -97,6 +99,8 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
 
     connect(&m_refreshTimer, &QTimer::timeout, this, &TrayMonitorWindow::reloadQuotas);
     if (enableBackgroundCollectors) {
+        m_resetTracker = std::make_unique<ResetTracker>();
+        connect(m_resetTracker.get(), &ResetTracker::updated, this, &TrayMonitorWindow::updateResetTrackers);
         m_poller->start();
         if (!m_telemetryServer->start()) {
             showActivityBanner(QStringLiteral("Gemini CLI usage tracking could not start. Port 4318 is unavailable."),
@@ -189,6 +193,9 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
     applyWindowTheme();
     updateEffectiveOpacity();
 
+    if (m_resetTracker) {
+        m_resetTracker->configure(ResetTrackers::load(*m_store), m_quotaPreferences.refreshSeconds);
+    }
     reloadQuotas();
 }
 
@@ -317,6 +324,9 @@ void TrayMonitorWindow::setupPopupWindow()
     m_refreshBtn->setObjectName(QStringLiteral("HeaderAction"));
     m_refreshBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     connect(m_refreshBtn, &QPushButton::clicked, this, [this]() {
+        if (m_resetTracker) {
+            m_resetTracker->refresh();
+        }
         m_lastWarnedSshHost.clear();
         if (m_refreshBtn) {
             m_refreshBtn->setText(QStringLiteral("Syncing..."));
@@ -403,6 +413,27 @@ void TrayMonitorWindow::setupPopupWindow()
     mainLayout->addWidget(m_filterBarWidget);
     mainLayout->addWidget(m_toolbarWidget);
     mainLayout->addWidget(m_activityBanner);
+
+    m_resetPanel = new QFrame(this);
+    m_resetPanel->setObjectName(QStringLiteral("ResetTrackerPanel"));
+    auto *resetLayout = new QVBoxLayout(m_resetPanel);
+    resetLayout->setContentsMargins(9, 7, 9, 7);
+    resetLayout->setSpacing(4);
+    auto *resetTitle = new QLabel(QStringLiteral("Public reset announcements"), m_resetPanel);
+    resetTitle->setObjectName(QStringLiteral("ResetTrackerTitle"));
+    resetLayout->addWidget(resetTitle);
+    for (size_t i = 0; i < m_resetLabels.size(); ++i) {
+        auto *label = new QLabel(m_resetPanel);
+        label->setObjectName(ResetTrackers::sources[i].id + QStringLiteral("ResetTracker"));
+        label->setTextFormat(Qt::RichText);
+        label->setWordWrap(true);
+        label->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        label->setOpenExternalLinks(true);
+        m_resetLabels[i] = label;
+        resetLayout->addWidget(label);
+    }
+    m_resetPanel->hide();
+    mainLayout->addWidget(m_resetPanel);
 
     m_scrollArea = new QScrollArea(this);
     m_scrollArea->setFrameShape(QFrame::NoFrame);
@@ -495,6 +526,9 @@ void TrayMonitorWindow::setupTray()
 
     m_trayMenu->addAction(QStringLiteral("Open Gemini CLI terminal"), this, &TrayMonitorWindow::launchBestCli);
     m_trayMenu->addAction(QStringLiteral("Refresh quotas"), this, [this]() {
+        if (m_resetTracker) {
+            m_resetTracker->refresh();
+        }
         m_lastWarnedSshHost.clear();
         if (m_poller) {
             m_poller->poll_now();
@@ -558,6 +592,60 @@ void TrayMonitorWindow::updateTrayIcon(int readyCount, int totalCount, double av
     if (m_trayIcon) {
         m_trayIcon->setIcon(QIcon(pixmap));
         m_trayIcon->setToolTip(QStringLiteral("%1 (%2 of %3 available)").arg(appTitle).arg(readyCount).arg(totalCount));
+    }
+}
+
+void TrayMonitorWindow::updateResetTrackers()
+{
+    if (!m_resetTracker) {
+        return;
+    }
+    bool showPanel = false;
+    const QLocale locale;
+    const auto localTime = [&locale](const QDateTime &time) {
+        return locale.toString(time.toLocalTime(), QLocale::ShortFormat).toHtmlEscaped();
+    };
+    for (size_t i = 0; i < m_resetLabels.size(); ++i) {
+        const auto &source = ResetTrackers::sources[i];
+        const auto &preference = m_resetTracker->preference(i);
+        auto *label = m_resetLabels[i];
+        const bool visible = !m_isCollapsed && preference.enabled
+            && (m_providerFilter == QStringLiteral("all") || m_providerFilter == source.id);
+        label->setVisible(visible);
+        if (!visible) {
+            continue;
+        }
+        showPanel = true;
+        const auto &status = m_resetTracker->status(i);
+        const auto &reset = status.announcement;
+        QStringList parts;
+        if (reset.lastReset.isValid()) {
+            parts.append((reset.banked ? QStringLiteral("Banked reset %1") : QStringLiteral("Last reset %1"))
+                             .arg(localTime(reset.lastReset)));
+            if (reset.banked && reset.redeemBy.isValid()) {
+                const bool expired = reset.redeemBy <= QDateTime::currentDateTimeUtc();
+                parts.append((expired ? QStringLiteral("Expired %1") : QStringLiteral("Redeem by %1"))
+                                 .arg(localTime(reset.redeemBy)));
+            }
+        }
+        if (reset.scheduledReset.isValid()) {
+            parts.append(QStringLiteral("Scheduled for %1").arg(localTime(reset.scheduledReset)));
+        }
+        if (!status.error.isEmpty()) {
+            parts.append(parts.isEmpty() ? status.error : QStringLiteral("Refresh failed"));
+        } else if (parts.isEmpty()) {
+            parts.append(status.loading ? QStringLiteral("Checking…") : QStringLiteral("Waiting for tracker data"));
+        }
+        const auto attribution = preference.customUrl.isEmpty()
+            ? QStringLiteral("<a style=\"color:#93C5FD\" href=\"%1\">%2</a>")
+                  .arg(source.website.toString(), source.website.host())
+            : QStringLiteral("Custom API");
+        label->setText(QStringLiteral("<b>%1</b> · %2<br>%3")
+                           .arg(source.label, attribution, parts.join(QStringLiteral(" · "))));
+    }
+    m_resetPanel->setVisible(showPanel);
+    if (isVisible() && !m_isDragging) {
+        position_near_tray();
     }
 }
 
@@ -1158,6 +1246,7 @@ void TrayMonitorWindow::setCollapsed(bool collapsed)
     if (m_isCollapsed && m_activityBanner) {
         m_activityBanner->hide();
     }
+    updateResetTrackers();
     if (m_collapseBtn) {
         m_collapseBtn->setText(m_isCollapsed ? QStringLiteral("+") : QStringLiteral("\u2212"));
         m_collapseBtn->setToolTip(m_isCollapsed ? QStringLiteral("Expand accounts") : QStringLiteral("Collapse to mini bar"));
@@ -1353,6 +1442,9 @@ void TrayMonitorWindow::applyWindowTheme()
         "}"
         "QScrollBar::handle:vertical:hover { background: %4; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        "QFrame#ResetTrackerPanel { background: %1; border: 1px solid %2; border-radius: 6px; }"
+        "QFrame#ResetTrackerPanel QLabel { color: #D0D7E6; font-size: 11px; border: none; }"
+        "QLabel#ResetTrackerTitle { color: #F1F5F9; font-weight: 700; }"
         "QPushButton#HeaderAction {"
         "  background-color: %1;"
         "  border: 1px solid %2;"
@@ -1574,6 +1666,7 @@ void TrayMonitorWindow::setProviderFilter(const QString &providerFilter)
         m_store->set_setting(QStringLiteral("widget_provider_filter"), m_providerFilter);
     }
     reloadQuotas();
+    updateResetTrackers();
 }
 
 QString TrayMonitorWindow::providerFilter() const
@@ -2153,6 +2246,9 @@ void TrayMonitorWindow::openSettings()
             m_lastWarnedSshHost.clear();
             if (m_store) {
                 m_quotaPreferences = QuotaPreferences::load(*m_store);
+                if (m_resetTracker) {
+                    m_resetTracker->configure(ResetTrackers::load(*m_store), m_quotaPreferences.refreshSeconds);
+                }
                 QString preferredSurface;
                 m_store->get_setting(QStringLiteral("preferred_surface"), preferredSurface);
                 m_preferredSurface = IdeLauncher::surfaceFromSetting(preferredSurface, IdeLauncher::defaultPreferredSurface());

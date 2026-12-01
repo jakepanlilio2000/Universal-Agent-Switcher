@@ -26,6 +26,7 @@
 #include "core/IdeLauncher.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
 #include "collectors/gemini/CliTelemetryServer.hpp"
+#include "collectors/resets/ResetTracker.hpp"
 #include "ui/dashboard/ProfileCardWidget.hpp"
 #include "ui/settings/ProfileSettingsDialog.hpp"
 #include "ui/dashboard/ThemePalette.hpp"
@@ -124,6 +125,7 @@ private:
     void showActivityBanner(const QString &text, const QString &kind, int timeoutMs);
     void updateTrayIcon(int readyCount, int totalCount, double avgFraction);
     void updateHeaderSummary();
+    void updateResetTrackers();
     void rebuildAccountMenu(QMenu *menu, bool codex, const std::vector<ProfileSnapshot> &snapshots,
                             const QHash<QString, LiveAccountSession> &liveSessions);
     void switchToBestProfileForProvider(bool codex);
@@ -135,6 +137,7 @@ private:
     int64_t m_lastCodexSwitchAttempt{0};
     std::unique_ptr<AntigravityPoller> m_poller;
     std::unique_ptr<CliTelemetryServer> m_telemetryServer;
+    std::unique_ptr<ResetTracker> m_resetTracker;
 
     QSystemTrayIcon *m_trayIcon{nullptr};
     QMenu *m_trayMenu{nullptr};
@@ -157,6 +160,8 @@ private:
     QString m_providerFilter{QStringLiteral("all")};
     QLabel *m_statusPillLabel{nullptr};
     QLabel *m_activityBanner{nullptr};
+    QWidget *m_resetPanel{nullptr};
+    std::array<QLabel *, ResetTrackers::sources.size()> m_resetLabels{};
     QScrollArea *m_scrollArea{nullptr};
     QTimer *m_bannerHideTimer{nullptr};
 

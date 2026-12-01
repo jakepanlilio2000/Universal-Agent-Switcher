@@ -62,6 +62,8 @@ add_library(gemini_collectors STATIC
     src/collectors/codex/CodexUsageClient.cpp
     src/collectors/gemini/OAuthCredentialReader.hpp
     src/collectors/gemini/OAuthCredentialReader.cpp
+    src/collectors/resets/ResetTracker.hpp
+    src/collectors/resets/ResetTracker.cpp
 )
 
 target_include_directories(gemini_collectors PUBLIC

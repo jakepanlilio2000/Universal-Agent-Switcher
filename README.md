@@ -71,6 +71,12 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
+### Public reset trackers
+
+All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements in the **All** view and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
+
+Leave **Custom API URL** blank to use the built-in source, or enter an HTTP or HTTPS endpoint that returns a JSON object with `lastResetAt`, `nextResetAt`, or both. Use ISO 8601 timestamps with a time zone. Optionally return `"resetType": "banked"` and `usableUntil` for a reset users can redeem. The app sends a GET request without account credentials. Automatic tracker refreshes are at least one minute apart.
+
 ## Build from source
 
 Install CMake 3.22+, a C++20 compiler, and Qt 6.5+ development packages for Widgets, Network, and SQL with the SQLite driver. If CMake does not find Qt, add `-DCMAKE_PREFIX_PATH=/path/to/Qt` to the configure command.
