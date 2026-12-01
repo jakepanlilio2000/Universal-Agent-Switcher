@@ -41,30 +41,6 @@
 namespace {
 constexpr int dashboardWidth = 448;
 const QString appTitle = QStringLiteral("Universal Agent Switcher");
-
-QString resetAge(const QDateTime &reset, const QDateTime &now)
-{
-    if (reset > now) {
-        return {};
-    }
-    const auto days = reset.secsTo(now) / (24 * 60 * 60);
-    if (days == 0) {
-        return QStringLiteral("Less than a day ago");
-    }
-    const auto date = reset.toUTC().date();
-    int months = (now.date().year() - date.year()) * 12 + now.date().month() - date.month();
-    if (reset.toUTC().addMonths(months) > now) {
-        --months;
-    }
-    if (months > 0) {
-        return (months == 1 ? QStringLiteral("%1 month ago") : QStringLiteral("%1 months ago")).arg(months);
-    }
-    const auto weeks = days / 7;
-    if (weeks > 0) {
-        return (weeks == 1 ? QStringLiteral("%1 week ago") : QStringLiteral("%1 weeks ago")).arg(weeks);
-    }
-    return (days == 1 ? QStringLiteral("%1 day ago") : QStringLiteral("%1 days ago")).arg(days);
-}
 }
 
 TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
@@ -138,6 +114,8 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
         });
         m_resetTracker = std::make_unique<ResetTracker>();
         connect(m_resetTracker.get(), &ResetTracker::updated, this, &TrayMonitorWindow::updateResetTrackers);
+        connect(m_resetTracker.get(), &ResetTracker::antigravityResetAnnounced,
+                m_poller.get(), &AntigravityPoller::poll_antigravity_now);
         m_poller->start();
         if (!m_telemetryServer->start()) {
             showActivityBanner(QStringLiteral("Gemini CLI usage tracking could not start. Port 4318 is unavailable."),
@@ -658,9 +636,9 @@ void TrayMonitorWindow::updateResetTrackers()
         const auto &reset = status.announcement;
         QStringList parts;
         if (reset.lastReset.isValid()) {
-            parts.append((reset.banked ? QStringLiteral("Banked reset %1") : QStringLiteral("Last reset %1"))
+            parts.append((reset.banked ? QStringLiteral("Banked reset %1") : QStringLiteral("Reported reset %1"))
                              .arg(localTime(reset.lastReset)));
-            const auto elapsed = resetAge(reset.lastReset, now);
+            const auto elapsed = ResetTrackers::formatAge(reset.lastReset, now);
             if (!elapsed.isEmpty()) {
                 parts.append(elapsed);
             }
@@ -668,6 +646,9 @@ void TrayMonitorWindow::updateResetTrackers()
                 const bool expired = reset.redeemBy <= now;
                 parts.append((expired ? QStringLiteral("Expired %1") : QStringLiteral("Redeem by %1"))
                                  .arg(localTime(reset.redeemBy)));
+            }
+            if (source.provider == ResetTrackers::Provider::Antigravity) {
+                parts.append(QStringLiteral("Account reset times can differ"));
             }
         }
         if (reset.scheduledReset.isValid()) {

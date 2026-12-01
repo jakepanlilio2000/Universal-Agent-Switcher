@@ -63,6 +63,8 @@ struct Status {
     QString error;
     bool loading{false};
 };
+
+QString formatAge(const QDateTime &reset, const QDateTime &now);
 }
 
 class ResetTracker : public QObject {
@@ -79,6 +81,7 @@ public:
 
 signals:
     void updated();
+    void antigravityResetAnnounced(const QDateTime &resetAt);
 
 private:
     struct Feed {
@@ -93,6 +96,7 @@ private:
 
     ResetTrackers::Preferences m_preferences;
     std::array<Feed, ResetTrackers::sources.size()> m_feeds;
+    QDateTime m_lastAntigravityRefresh;
     QNetworkAccessManager m_network;
     QTimer m_timer;
 };

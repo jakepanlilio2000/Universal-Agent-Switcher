@@ -13,6 +13,8 @@
 namespace {
 constexpr int minimumRefreshSeconds = 60;
 constexpr int maxResponseBytes = 512 * 1024;
+constexpr int secondsPerHour = 60 * 60;
+constexpr int secondsPerDay = 24 * secondsPerHour;
 
 void cancelRequest(QObject *request)
 {
@@ -100,6 +102,40 @@ QUrl parseEndpoint(const QString &text)
         return {};
     }
     return url;
+}
+
+QString formatAge(const QDateTime &reset, const QDateTime &now)
+{
+    if (!reset.isValid() || !now.isValid() || reset > now) {
+        return {};
+    }
+    const auto seconds = reset.secsTo(now);
+    if (seconds < 60) {
+        return QStringLiteral("Just now");
+    }
+    if (seconds < secondsPerHour) {
+        const auto minutes = seconds / 60;
+        return (minutes == 1 ? QStringLiteral("%1 minute ago") : QStringLiteral("%1 minutes ago")).arg(minutes);
+    }
+    if (seconds < secondsPerDay) {
+        const auto hours = seconds / secondsPerHour;
+        return (hours == 1 ? QStringLiteral("%1 hour ago") : QStringLiteral("%1 hours ago")).arg(hours);
+    }
+    const auto date = reset.toUTC().date();
+    const auto today = now.toUTC().date();
+    int months = (today.year() - date.year()) * 12 + today.month() - date.month();
+    if (reset.toUTC().addMonths(months) > now) {
+        --months;
+    }
+    if (months > 0) {
+        return (months == 1 ? QStringLiteral("%1 month ago") : QStringLiteral("%1 months ago")).arg(months);
+    }
+    const auto days = seconds / secondsPerDay;
+    const auto weeks = days / 7;
+    if (weeks > 0) {
+        return (weeks == 1 ? QStringLiteral("%1 week ago") : QStringLiteral("%1 weeks ago")).arg(weeks);
+    }
+    return (days == 1 ? QStringLiteral("%1 day ago") : QStringLiteral("%1 days ago")).arg(days);
 }
 }
 
@@ -259,10 +295,19 @@ void ResetTracker::finishRequest(size_t index, QObject *request, bool custom, co
     auto &status = current.status;
     status.loading = false;
     if (response) {
-        const auto result = readAnnouncement(ResetTrackers::sources[index].provider, custom, *response);
+        const auto provider = ResetTrackers::sources[index].provider;
+        const auto result = readAnnouncement(provider, custom, *response);
         if (result.lastReset.isValid() || result.scheduledReset.isValid()) {
             status.announcement = result;
             status.error.clear();
+            if (provider == ResetTrackers::Provider::Antigravity && !result.banked && result.lastReset.isValid()) {
+                const auto now = QDateTime::currentDateTimeUtc();
+                if (result.lastReset <= now && result.lastReset.secsTo(now) < secondsPerDay
+                    && (!m_lastAntigravityRefresh.isValid() || result.lastReset > m_lastAntigravityRefresh)) {
+                    m_lastAntigravityRefresh = result.lastReset;
+                    emit antigravityResetAnnounced(result.lastReset);
+                }
+            }
         } else {
             status.error = QStringLiteral("No valid reset dates in the API response");
         }
