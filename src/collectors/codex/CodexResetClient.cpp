@@ -107,11 +107,12 @@ bool CodexResetClient::check()
     if (!auth.valid || auth.accountId.isEmpty()) {
         return false;
     }
+    const auto profileKey = CodexParser::profileKey(auth);
     const auto profiles = m_store->load_snapshots();
-    const bool spent = std::any_of(profiles.begin(), profiles.end(), [&auth](const ProfileSnapshot &profile) {
+    const bool spent = std::any_of(profiles.begin(), profiles.end(), [&profileKey](const ProfileSnapshot &profile) {
         const auto &shortWindow = profile.primaryFiveHour();
         const auto &weekly = profile.primaryWeekly();
-        return profile.isCodex() && profile.providerAccountId == auth.accountId
+        return profile.isCodex() && profile.accountEmail == profileKey
             && shortWindow.hasData && shortWindow.remainingFraction <= 0
             && weekly.hasData && weekly.remainingFraction <= 0;
     });
@@ -124,6 +125,9 @@ bool CodexResetClient::check()
         return false;
     }
     m_accountId = auth.accountId;
+    m_profileKey = profileKey;
+    m_userId = auth.userId;
+    m_email = auth.email;
     m_expectedReply = 1;
     m_redeemed = false;
     m_process.setWorkingDirectory(auth.profileDir);
@@ -168,20 +172,40 @@ void CodexResetClient::readReplies()
         }
         switch (m_expectedReply) {
         case 1:
-            m_expectedReply = 2;
             send(QStringLiteral("initialized"), 0, {});
+            if (!m_userId.isEmpty() || !m_email.isEmpty()) {
+                m_expectedReply = 5;
+                send(QStringLiteral("account/read"), 5, {{QStringLiteral("refreshToken"), false}});
+                break;
+            }
+            m_expectedReply = 2;
             send(QStringLiteral("account/rateLimits/read"), 2, {});
             break;
+        case 5: {
+            const auto account = result.value(QStringLiteral("account")).toObject();
+            const auto userId = account.value(QStringLiteral("userId")).toString();
+            const auto email = account.value(QStringLiteral("email")).toString();
+            const bool sameMember = !userId.isEmpty() && !m_userId.isEmpty()
+                ? userId == m_userId
+                : !m_email.isEmpty() && m_email.compare(email, Qt::CaseInsensitive) == 0;
+            if (!sameMember) {
+                cancel();
+                return;
+            }
+            m_expectedReply = 2;
+            send(QStringLiteral("account/rateLimits/read"), 2, {});
+            break;
+        }
         case 2: {
             const auto now = QDateTime::currentDateTime();
             const auto date = now.date().toString(Qt::ISODate) + QLatin1Char(':');
-            const auto key = QStringLiteral("codex_auto_reset/") + m_accountId;
+            const auto key = QStringLiteral("codex_auto_reset/") + m_profileKey.mid(6);
             QString attempt;
             m_store->get_setting(key, attempt);
             const auto previous = attempt.startsWith(date) ? attempt.mid(date.size()) : QString();
             const auto credit = eligibleCredit(result, m_accountId, now, previous);
             const auto active = CodexUsageClient::readActiveAuth();
-            if (credit.isEmpty() || !active.valid || active.accountId != m_accountId
+            if (credit.isEmpty() || !active.valid || CodexParser::profileKey(active) != m_profileKey
                 || !QuotaPreferences::load(*m_store).autoResetCodex || !m_store->set_setting(key, date + credit)) {
                 cancel();
                 return;

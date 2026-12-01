@@ -66,6 +66,7 @@ struct CodexAuthSnapshot {
 
 struct CodexSessionRateLimitSnapshot {
     QString creatorAccountId;
+    QString creatorUserId;
     CodexRateLimitWindow primary;
     CodexRateLimitWindow secondary;
     QString rateLimitReachedType;
@@ -86,7 +87,9 @@ public:
                                                              int64_t fileMtimeEpoch = 0);
     static std::vector<CodexSessionRateLimitSnapshot> scanRolloutRateLimits(const QStringList &codexHomes,
                                                                             int maxFiles = 20);
-    static QString buildProfileKey(const QString &accountId);
+    static QString buildProfileKey(const QString &accountId, const QString &userId = {}, const QString &email = {});
+    static QString profileKey(const CodexAuthSnapshot &auth);
+    static QString profileDirectory(const QString &key, const QString &profilesRoot = DefaultPaths::codexProfilesRootDir());
     static QString buildDisplayLabel(const QString &structure,
                                      const QString &workspaceName,
                                      const QString &email);
@@ -96,16 +99,16 @@ class CodexUsageClient {
 public:
     static CodexAuthSnapshot readActiveAuth();
     static std::optional<ProfileSnapshot> selectAutoSwitchProfile(const std::vector<ProfileSnapshot> &snapshots,
-                                                                  const QString &activeAccountId,
+                                                                  const QString &activeProfileKey,
                                                                   const QuotaPreferences &preferences);
     static bool importAuthFile(QuotaStore &store, const QString &path, QString &outError,
-                               const QString &profilesRoot = DefaultPaths::codexProfilesRootDir());
-    static bool removeCachedProfileDir(const QString &accountId,
+                               const QString &profilesRoot = DefaultPaths::codexProfilesRootDir(), bool *busy = nullptr);
+    static bool removeCachedProfileDir(const QString &profileKey,
                                        const QString &profilesRoot = DefaultPaths::codexProfilesRootDir());
     static std::vector<CodexAuthSnapshot> collectAllAuthSnapshots(const std::vector<ProfileSnapshot> &existingProfiles,
                                                                   QuotaStore *store = nullptr);
     static bool switchActiveCodexProfile(const QString &targetProfileDir,
-                                         const QString &targetAccountId,
+                                         const QString &targetProfileKey,
                                          QString &outError,
                                          const QString &profilesRoot = DefaultPaths::codexProfilesRootDir(),
                                          const std::function<bool(QString &)> &beforeSwitch = {});

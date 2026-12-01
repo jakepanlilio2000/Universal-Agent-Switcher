@@ -1081,13 +1081,10 @@ bool QuotaStore::upsert_codex_profile(const QString &accountKey,
     QSqlQuery existingQuery(db);
     existingQuery.prepare(QStringLiteral(
         "SELECT account_email, label, ag_user_dir, workspace_name FROM profiles "
-        "WHERE LOWER(account_email) = LOWER(:key) "
-        "OR (:aid != '' AND provider = 'codex' AND LOWER(provider_account_id) = LOWER(:aid2)) "
+        "WHERE LOWER(account_email) = LOWER(:key) AND provider = 'codex' "
         "LIMIT 1;"
     ));
     existingQuery.bindValue(QStringLiteral(":key"), accountKey.trimmed());
-    existingQuery.bindValue(QStringLiteral(":aid"), nonNull(providerAccountId.trimmed()));
-    existingQuery.bindValue(QStringLiteral(":aid2"), nonNull(providerAccountId.trimmed()));
 
     if (existingQuery.exec() && existingQuery.next()) {
         const QString existingKey = existingQuery.value(0).toString();
@@ -1175,9 +1172,9 @@ bool QuotaStore::is_codex_account_dismissed(const QString &accountKey, const QSt
     }
 
     const QString keyLower = accountKey.trimmed().toLower();
-    const QString aidLower = providerAccountId.trimmed().toLower();
+    const QString aidLower = keyLower.count(QLatin1Char(':')) > 1 ? QString() : providerAccountId.trimmed().toLower();
     QString derivedAid = aidLower;
-    if (derivedAid.isEmpty() && keyLower.startsWith(QStringLiteral("codex:"))) {
+    if (derivedAid.isEmpty() && keyLower.count(QLatin1Char(':')) == 1 && keyLower.startsWith(QStringLiteral("codex:"))) {
         derivedAid = keyLower.mid(6);
     }
     const QString derivedKey = derivedAid.isEmpty() ? keyLower : QStringLiteral("codex:%1").arg(derivedAid);
@@ -1211,8 +1208,8 @@ bool QuotaStore::dismiss_codex_account(const QString &accountKey, const QString 
     }
 
     const QString keyLower = accountKey.trimmed().toLower();
-    QString aidLower = providerAccountId.trimmed().toLower();
-    if (aidLower.isEmpty() && keyLower.startsWith(QStringLiteral("codex:"))) {
+    QString aidLower = keyLower.count(QLatin1Char(':')) > 1 ? QString() : providerAccountId.trimmed().toLower();
+    if (aidLower.isEmpty() && keyLower.count(QLatin1Char(':')) == 1 && keyLower.startsWith(QStringLiteral("codex:"))) {
         aidLower = keyLower.mid(6);
     }
     if (!keyLower.isEmpty()) {
@@ -1236,8 +1233,8 @@ bool QuotaStore::undismiss_codex_account(const QString &accountKey, const QStrin
     }
 
     const QString keyLower = accountKey.trimmed().toLower();
-    QString aidLower = providerAccountId.trimmed().toLower();
-    if (aidLower.isEmpty() && keyLower.startsWith(QStringLiteral("codex:"))) {
+    QString aidLower = keyLower.count(QLatin1Char(':')) > 1 ? QString() : providerAccountId.trimmed().toLower();
+    if (aidLower.isEmpty() && keyLower.count(QLatin1Char(':')) == 1 && keyLower.startsWith(QStringLiteral("codex:"))) {
         aidLower = keyLower.mid(6);
     }
     const QString derivedKey = aidLower.isEmpty() ? keyLower : QStringLiteral("codex:%1").arg(aidLower);

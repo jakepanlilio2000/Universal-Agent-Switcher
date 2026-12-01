@@ -4,6 +4,7 @@
 #include "core/QuotaPreferences.hpp"
 
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
@@ -44,8 +45,11 @@ bool sameCodexLogin(const CodexAuthSnapshot &first, const CodexAuthSnapshot &sec
     if (!first.userId.isEmpty() && !second.userId.isEmpty()) {
         return first.userId == second.userId;
     }
-    return first.email.isEmpty() || second.email.isEmpty() ||
-           first.email.compare(second.email, Qt::CaseInsensitive) == 0;
+    if (!first.email.isEmpty() && !second.email.isEmpty()) {
+        return first.email.compare(second.email, Qt::CaseInsensitive) == 0;
+    }
+    return first.accessToken == second.accessToken ||
+        (!first.refreshToken.isEmpty() && first.refreshToken == second.refreshToken);
 }
 
 bool isNewerCodexLogin(const CodexAuthSnapshot &candidate, const CodexAuthSnapshot &current)
@@ -202,7 +206,7 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     const QByteArray originalBytes = savedAuth.readAll();
     savedAuth.close();
     const auto original = CodexParser::parseAuthJsonBytes(originalBytes);
-    if (original.accountId != auth.accountId || original.refreshToken != auth.refreshToken) {
+    if (CodexParser::profileKey(original) != CodexParser::profileKey(auth) || original.refreshToken != auth.refreshToken) {
         outError = QStringLiteral("The Codex login changed. Refresh again.");
         return false;
     }
@@ -258,13 +262,6 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     const int expiresIn = respObj.value(QStringLiteral("expires_in")).toInt(3600);
     const int64_t nowEpoch = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
 
-    auth.accessToken = newAccess;
-    if (!newRefresh.isEmpty()) {
-        auth.refreshToken = newRefresh;
-    }
-    auth.expiresAtEpoch = nowEpoch + expiresIn;
-    auth.lastRefreshEpoch = nowEpoch;
-
     if (!auth.authFilePath.isEmpty()) {
         QFile f(auth.authFilePath);
         if (f.open(QIODevice::ReadOnly)) {
@@ -288,13 +285,20 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
                 root.insert(QStringLiteral("tokens"), tokensObj);
                 root.insert(QStringLiteral("last_refresh"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
                 const QByteArray serialized = QJsonDocument(root).toJson(QJsonDocument::Indented);
+                const auto refreshed = CodexParser::parseAuthJsonBytes(serialized);
+                if (!refreshed.valid || CodexParser::profileKey(refreshed) != CodexParser::profileKey(original)) {
+                    outError = QStringLiteral("The refreshed Codex credentials belong to a different profile. Sign in again.");
+                    outRequiresSignIn = true;
+                    return false;
+                }
                 if (!writeBytesAtomically(auth.authFilePath, serialized)) {
                     outError = QStringLiteral("Could not save the refreshed Codex login.");
                     return false;
                 }
 
                 if (auth.isActiveHome) {
-                    const QString profileAuthPath = DefaultPaths::codexProfileDirForAccount(auth.accountId) + QStringLiteral("/auth.json");
+                    const QString profileAuthPath = CodexParser::profileDirectory(CodexParser::profileKey(auth))
+                        + QStringLiteral("/auth.json");
                     if (QDir::cleanPath(QDir::fromNativeSeparators(profileAuthPath)).compare(
                             QDir::cleanPath(QDir::fromNativeSeparators(auth.authFilePath)), Qt::CaseInsensitive) != 0) {
                         writeBytesAtomically(profileAuthPath, serialized);
@@ -304,6 +308,12 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
         }
     }
 
+    auth.accessToken = newAccess;
+    if (!newRefresh.isEmpty()) {
+        auth.refreshToken = newRefresh;
+    }
+    auth.expiresAtEpoch = nowEpoch + expiresIn;
+    auth.lastRefreshEpoch = nowEpoch;
     return true;
 }
 
@@ -315,9 +325,14 @@ QString resolveCodexProfileFilePath(const QString &profileDir)
     return QDir::toNativeSeparators(QDir::cleanPath(profileDir.trimmed()) + QStringLiteral("/auth.json"));
 }
 
-QByteArray readSavedLogin(const QString &targetProfileDir, const QString &targetAccountId, const QString &profilesRoot)
+QByteArray readSavedLogin(const QString &targetProfileDir, const QString &targetProfileKey, const QString &profilesRoot)
 {
-    for (const auto &dir : {DefaultPaths::codexProfileDirForAccount(targetAccountId, profilesRoot), targetProfileDir}) {
+    QByteArray bytesForLogin;
+    CodexAuthSnapshot newest;
+    QStringList dirs{CodexParser::profileDirectory(targetProfileKey, profilesRoot), targetProfileDir,
+        CodexParser::profileDirectory(targetProfileKey.section(QLatin1Char(':'), 0, 1), profilesRoot)};
+    dirs.removeDuplicates();
+    for (const auto &dir : dirs) {
         if (dir.trimmed().isEmpty()) {
             continue;
         }
@@ -327,11 +342,13 @@ QByteArray readSavedLogin(const QString &targetProfileDir, const QString &target
         }
         const QByteArray bytes = file.readAll();
         const auto auth = CodexParser::parseAuthJsonBytes(bytes);
-        if (auth.valid && auth.accountId.compare(targetAccountId, Qt::CaseInsensitive) == 0) {
-            return bytes;
+        if (auth.valid && CodexParser::profileKey(auth) == targetProfileKey.toLower()
+            && (!newest.valid || isNewerCodexLogin(auth, newest))) {
+            newest = auth;
+            bytesForLogin = bytes;
         }
     }
-    return {};
+    return bytesForLogin;
 }
 
 }
@@ -389,6 +406,13 @@ CodexAuthSnapshot CodexParser::parseAuthJsonBytes(const QByteArray &bytes,
                 out.accountId = authClaim.value(QStringLiteral("chatgpt_account_id")).toString().trimmed();
             }
             out.userId = authClaim.value(QStringLiteral("chatgpt_user_id")).toString().trimmed();
+            if (out.userId.isEmpty()) {
+                out.userId = authClaim.value(QStringLiteral("user_id")).toString().trimmed();
+            }
+            if (out.email.isEmpty()) {
+                out.email = idObj.value(QStringLiteral("https://api.openai.com/profile")).toObject()
+                    .value(QStringLiteral("email")).toString().trimmed();
+            }
             out.planType = authClaim.value(QStringLiteral("chatgpt_plan_type")).toString().trimmed().toLower();
             const QJsonArray orgs = authClaim.value(QStringLiteral("organizations")).toArray();
             for (const QJsonValue &orgVal : orgs) {
@@ -417,6 +441,9 @@ CodexAuthSnapshot CodexParser::parseAuthJsonBytes(const QByteArray &bytes,
             }
             if (out.userId.isEmpty()) {
                 out.userId = authClaim.value(QStringLiteral("chatgpt_user_id")).toString().trimmed();
+                if (out.userId.isEmpty()) {
+                    out.userId = authClaim.value(QStringLiteral("user_id")).toString().trimmed();
+                }
             }
             if (out.planType.isEmpty()) {
                 out.planType = authClaim.value(QStringLiteral("chatgpt_plan_type")).toString().trimmed().toLower();
@@ -584,6 +611,7 @@ CodexSessionRateLimitSnapshot CodexParser::parseRolloutContent(const QByteArray 
             if (!aid.isEmpty()) {
                 snap.creatorAccountId = aid;
             }
+            snap.creatorUserId = payload.value(QStringLiteral("creator_user_id")).toString().trimmed();
         } else if (type == QStringLiteral("event_msg") && payload.value(QStringLiteral("type")).toString() == QStringLiteral("token_count")) {
             const QJsonObject rl = payload.value(QStringLiteral("rate_limits")).toObject();
             if (rl.isEmpty()) {
@@ -674,7 +702,7 @@ std::vector<CodexSessionRateLimitSnapshot> CodexParser::scanRolloutRateLimits(co
             continue;
         }
 
-        const QString aidLower = snap.creatorAccountId.toLower();
+        const QString aidLower = buildProfileKey(snap.creatorAccountId, snap.creatorUserId);
         const auto existingIt = newestByAccount.constFind(aidLower);
         if (existingIt == newestByAccount.constEnd() || snap.observedEpoch > existingIt->observedEpoch) {
             newestByAccount.insert(aidLower, snap);
@@ -689,9 +717,28 @@ std::vector<CodexSessionRateLimitSnapshot> CodexParser::scanRolloutRateLimits(co
     return results;
 }
 
-QString CodexParser::buildProfileKey(const QString &accountId)
+QString CodexParser::buildProfileKey(const QString &accountId, const QString &userId, const QString &email)
 {
-    return QStringLiteral("codex:%1").arg(accountId.trimmed().toLower());
+    const auto base = QStringLiteral("codex:%1").arg(accountId.trimmed().toLower());
+    const auto user = userId.trimmed();
+    const auto address = email.trimmed().toLower();
+    if (user.isEmpty() && address.isEmpty()) {
+        return base;
+    }
+    const auto identity = user.isEmpty() ? QStringLiteral("email:") + address : QStringLiteral("user:") + user;
+    return base + QLatin1Char(':') + QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QString CodexParser::profileKey(const CodexAuthSnapshot &auth)
+{
+    return buildProfileKey(auth.accountId, auth.userId, auth.email);
+}
+
+QString CodexParser::profileDirectory(const QString &key, const QString &profilesRoot)
+{
+    auto folder = key.mid(6);
+    folder.replace(QLatin1Char(':'), QLatin1Char('_'));
+    return DefaultPaths::codexProfileDirForAccount(folder, profilesRoot);
 }
 
 QString CodexParser::buildDisplayLabel(const QString &structure,
@@ -730,11 +777,11 @@ CodexAuthSnapshot CodexUsageClient::readActiveAuth()
 }
 
 std::optional<ProfileSnapshot> CodexUsageClient::selectAutoSwitchProfile(const std::vector<ProfileSnapshot> &snapshots,
-                                                                         const QString &activeAccountId,
+                                                                         const QString &activeProfileKey,
                                                                          const QuotaPreferences &preferences)
 {
     const auto current = std::find_if(snapshots.begin(), snapshots.end(), [&](const ProfileSnapshot &profile) {
-        return profile.isCodex() && profile.providerAccountId.compare(activeAccountId, Qt::CaseInsensitive) == 0;
+        return profile.isCodex() && profile.accountEmail.compare(activeProfileKey, Qt::CaseInsensitive) == 0;
     });
     if (current == snapshots.end()) {
         return std::nullopt;
@@ -770,7 +817,7 @@ std::optional<ProfileSnapshot> CodexUsageClient::selectAutoSwitchProfile(const s
     for (const auto &profile : snapshots) {
         if (profile.isCodex() && profile.accountEmail != current->accountEmail && !profile.agUserDir.isEmpty() &&
             !profile.providerAccountId.isEmpty() && remaining(profile).value_or(0.0) > threshold &&
-            !readSavedLogin(profile.agUserDir, profile.providerAccountId, profilesRoot).isEmpty()) {
+            !readSavedLogin(profile.agUserDir, profile.accountEmail, profilesRoot).isEmpty()) {
             candidates.push_back(profile);
         }
     }
@@ -792,11 +839,12 @@ static bool mirrorActiveAuthToProfiles(const QuotaStore *store, const QString &p
     if (!active.valid || active.accountId.isEmpty()) {
         return false;
     }
-    if (store && store->is_codex_account_dismissed(CodexParser::buildProfileKey(active.accountId), active.accountId)) {
+    const auto key = CodexParser::profileKey(active);
+    if (store && store->is_codex_account_dismissed(key, active.accountId)) {
         return false;
     }
 
-    const QString backupDir = DefaultPaths::codexProfileDirForAccount(active.accountId, profilesRoot);
+    const QString backupDir = CodexParser::profileDirectory(key, profilesRoot);
     const QString backupPath = resolveCodexProfileFilePath(backupDir);
     if (QDir::cleanPath(QDir::fromNativeSeparators(backupPath)).compare(
             QDir::cleanPath(QDir::fromNativeSeparators(activePath)), Qt::CaseInsensitive) == 0) {
@@ -822,9 +870,44 @@ static bool mirrorActiveAuthToProfiles(const QuotaStore *store, const QString &p
     return writeBytesAtomically(backupPath, bytes);
 }
 
-bool CodexUsageClient::importAuthFile(QuotaStore &store, const QString &path, QString &outError,
-                                      const QString &profilesRoot)
+static void migrateLegacyCodexProfile(QuotaStore &store, const CodexAuthSnapshot &auth, const QString &profilesRoot)
 {
+    const auto key = CodexParser::profileKey(auth);
+    const auto legacyKey = CodexParser::buildProfileKey(auth.accountId);
+    if (key == legacyKey || store.get_profile(key)) {
+        return;
+    }
+    auto legacy = store.get_profile(legacyKey);
+    if (!legacy || legacy->provider != QStringLiteral("codex") ||
+        (!legacy->displayEmail.isEmpty() && !auth.email.isEmpty() &&
+         legacy->displayEmail.compare(auth.email, Qt::CaseInsensitive) != 0)) {
+        return;
+    }
+    // Workspace IDs alone cannot identify the owner of the old row or its history.
+    const auto legacyDir = CodexParser::profileDirectory(legacyKey, profilesRoot);
+    const auto path = resolveCodexProfileFilePath(legacy->agUserDir.isEmpty() ? legacyDir : legacy->agUserDir);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const auto saved = CodexParser::parseAuthJsonBytes(file.readAll());
+    if (!saved.valid || CodexParser::profileKey(saved) != key) {
+        return;
+    }
+    legacy->accountEmail = key;
+    if (legacy->agUserDir.isEmpty() || QDir(legacy->agUserDir) == QDir(legacyDir)) {
+        const auto canonical = CodexParser::profileDirectory(key, profilesRoot);
+        legacy->agUserDir = QFile::exists(resolveCodexProfileFilePath(canonical)) ? canonical : legacyDir;
+    }
+    store.update_profile(legacyKey, *legacy);
+}
+
+bool CodexUsageClient::importAuthFile(QuotaStore &store, const QString &path, QString &outError,
+                                      const QString &profilesRoot, bool *busy)
+{
+    if (busy) {
+        *busy = false;
+    }
     outError.clear();
     QFile file(path);
     if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024) {
@@ -840,65 +923,80 @@ bool CodexUsageClient::importAuthFile(QuotaStore &store, const QString &path, QS
     }
     QLockFile credentialLock(codexLockPath(profilesRoot));
     if (!credentialLock.tryLock()) {
-        outError = QStringLiteral("Codex accounts are being updated. Try again.");
+        const bool locked = credentialLock.error() == QLockFile::LockFailedError;
+        if (busy) {
+            *busy = locked;
+        }
+        outError = locked ? QStringLiteral("Codex accounts are being updated. Try again.")
+                          : QStringLiteral("Could not lock the Codex profiles folder.");
         return false;
     }
-    const QString dir = DefaultPaths::codexProfileDirForAccount(auth.accountId, profilesRoot);
+    const QString key = CodexParser::profileKey(auth);
+    const QString dir = CodexParser::profileDirectory(key, profilesRoot);
     const QString savedPath = resolveCodexProfileFilePath(dir);
+    bool useSaved = false;
     QFile existingFile(savedPath);
     if (existingFile.open(QIODevice::ReadOnly)) {
         const auto existing = CodexParser::parseAuthJsonBytes(existingFile.readAll());
         existingFile.close();
         if (existing.valid && !sameCodexLogin(existing, auth)) {
-            outError = QStringLiteral("A different Codex login is already saved for this workspace.");
+            outError = QStringLiteral("Could not distinguish this sign-in from an existing Codex profile.");
             return false;
         }
-        if (existing.valid && isNewerCodexLogin(existing, auth)) {
-            outError = QStringLiteral("A newer sign-in for this Codex account is already saved.");
-            return false;
-        }
+        useSaved = existing.valid && isNewerCodexLogin(existing, auth);
     }
-    if (!writeBytesAtomically(savedPath, bytes)) {
+    if (!useSaved && !writeBytesAtomically(savedPath, bytes)) {
         outError = QStringLiteral("Could not save the Codex sign-in.");
         return false;
     }
-    const QString key = CodexParser::buildProfileKey(auth.accountId);
+    migrateLegacyCodexProfile(store, auth, profilesRoot);
+    const auto structure = auth.planType == QStringLiteral("team") || auth.planType == QStringLiteral("business")
+        || auth.planType == QStringLiteral("enterprise") || auth.planType == QStringLiteral("edu")
+        || auth.planType == QStringLiteral("k12") ? QStringLiteral("workspace") : QString();
     if (!store.undismiss_codex_account(key, auth.accountId) ||
         !store.upsert_codex_profile(key, CodexParser::buildDisplayLabel(
-            QString(), auth.defaultOrgTitle, auth.email), auth.email, auth.accountId,
-            QString(), auth.defaultOrgTitle, dir, auth.planType)) {
+            structure, auth.defaultOrgTitle, auth.email), auth.email, auth.accountId,
+            structure, auth.defaultOrgTitle, dir, auth.planType)) {
         outError = QStringLiteral("The sign-in was saved, but the account list could not be updated.");
         return false;
     }
     return true;
 }
 
-bool CodexUsageClient::removeCachedProfileDir(const QString &accountId, const QString &profilesRoot)
+bool CodexUsageClient::removeCachedProfileDir(const QString &profileKey, const QString &profilesRoot)
 {
-    if (accountId.trimmed().isEmpty()) {
+    if (!profileKey.startsWith(QStringLiteral("codex:"))) {
         return false;
     }
     QLockFile credentialLock(codexLockPath(profilesRoot));
     if (!credentialLock.tryLock()) {
         return false;
     }
-    const QString dir = DefaultPaths::codexProfileDirForAccount(accountId, profilesRoot);
     const QString root = QFileInfo(profilesRoot).canonicalFilePath();
-    const QFileInfo dirInfo(dir);
-    if (root.isEmpty() || dirInfo.isSymLink() || dirInfo.canonicalPath() != root ||
-        dirInfo.canonicalFilePath() == QFileInfo(DefaultPaths::defaultCodexHome()).canonicalFilePath()) {
+    if (root.isEmpty()) {
         return false;
     }
-    const QString path = resolveCodexProfileFilePath(dir);
-    QFile file(path);
-    if (!QFileInfo(path).isSymLink() && file.open(QIODevice::ReadOnly)) {
+    const auto activeDir = QFileInfo(DefaultPaths::defaultCodexHome()).canonicalFilePath();
+    QStringList keys{profileKey, profileKey.section(QLatin1Char(':'), 0, 1)};
+    keys.removeDuplicates();
+    bool removed = false;
+    for (const auto &key : keys) {
+        const QFileInfo dir(CodexParser::profileDirectory(key, profilesRoot));
+        if (dir.isSymLink() || dir.canonicalPath() != root || dir.canonicalFilePath() == activeDir) {
+            continue;
+        }
+        const auto path = resolveCodexProfileFilePath(dir.filePath());
+        QFile file(path);
+        if (QFileInfo(path).isSymLink() || !file.open(QIODevice::ReadOnly)) {
+            continue;
+        }
         const auto auth = CodexParser::parseAuthJsonBytes(file.readAll());
         file.close();
-        if (auth.accountId.compare(accountId, Qt::CaseInsensitive) == 0) {
-            return file.remove();
+        if (auth.valid && CodexParser::profileKey(auth) == profileKey.toLower()) {
+            removed = file.remove() || removed;
         }
     }
-    return false;
+    return removed;
 }
 
 std::vector<CodexAuthSnapshot> CodexUsageClient::collectAllAuthSnapshots(const std::vector<ProfileSnapshot> &existingProfiles,
@@ -969,7 +1067,7 @@ std::vector<CodexAuthSnapshot> CodexUsageClient::collectAllAuthSnapshots(const s
         if (!snap.valid || snap.accountId.isEmpty()) {
             continue;
         }
-        const QString aidLower = snap.accountId.toLower();
+        const QString aidLower = CodexParser::profileKey(snap);
         const auto existingIt = byAccount.constFind(aidLower);
         if (existingIt == byAccount.constEnd()) {
             byAccount.insert(aidLower, snap);
@@ -991,19 +1089,19 @@ std::vector<CodexAuthSnapshot> CodexUsageClient::collectAllAuthSnapshots(const s
         if (a.isActiveHome != b.isActiveHome) {
             return a.isActiveHome > b.isActiveHome;
         }
-        return a.accountId < b.accountId;
+        return CodexParser::profileKey(a) < CodexParser::profileKey(b);
     });
     return results;
 }
 
 bool CodexUsageClient::switchActiveCodexProfile(const QString &targetProfileDir,
-                                                const QString &targetAccountId,
+                                                const QString &targetProfileKey,
                                                 QString &outError,
                                                 const QString &profilesRoot,
                                                 const std::function<bool(QString &)> &beforeSwitch)
 {
     outError.clear();
-    if (targetAccountId.trimmed().isEmpty()) {
+    if (!targetProfileKey.startsWith(QStringLiteral("codex:"))) {
         outError = QStringLiteral("Sign in to this Codex account first.");
         return false;
     }
@@ -1014,7 +1112,7 @@ bool CodexUsageClient::switchActiveCodexProfile(const QString &targetProfileDir,
     }
     const QString destPath = resolveCodexProfileFilePath(DefaultPaths::defaultCodexHome());
     const auto active = readActiveAuth();
-    const QByteArray bytes = readSavedLogin(targetProfileDir, targetAccountId, profilesRoot);
+    const QByteArray bytes = readSavedLogin(targetProfileDir, targetProfileKey, profilesRoot);
     if (bytes.isEmpty()) {
         outError = QStringLiteral("No saved sign-in matches this Codex account. Sign in again.");
         return false;
@@ -1066,7 +1164,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
     const auto existingSnapshots = store.load_snapshots();
     const CodexAuthSnapshot activeAuth = readActiveAuth();
     if (activeAuth.valid && !activeAuth.accountId.isEmpty()) {
-        outActiveAccountKey = CodexParser::buildProfileKey(activeAuth.accountId);
+        outActiveAccountKey = CodexParser::profileKey(activeAuth);
     }
 
     const auto authSnapshots = collectAllAuthSnapshots(existingSnapshots, &store);
@@ -1075,7 +1173,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
     }
 
     for (const auto &auth : authSnapshots) {
-        const QString key = CodexParser::buildProfileKey(auth.accountId);
+        const QString key = CodexParser::profileKey(auth);
         if (store.is_codex_account_dismissed(key, auth.accountId)) {
             continue;
         }
@@ -1093,7 +1191,8 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             ? auth.defaultOrgTitle
             : QString();
         const QString label = CodexParser::buildDisplayLabel(structure, wsName, auth.email);
-        const QString savedDir = auth.isActiveHome ? DefaultPaths::codexProfileDirForAccount(auth.accountId) : auth.profileDir;
+        migrateLegacyCodexProfile(store, auth, DefaultPaths::codexProfilesRootDir());
+        const QString savedDir = auth.isActiveHome ? CodexParser::profileDirectory(key) : auth.profileDir;
 
         bool newlyInserted = false;
         if (store.upsert_codex_profile(key, label, auth.email, auth.accountId, structure, wsName, savedDir, auth.planType, &newlyInserted)) {
@@ -1125,7 +1224,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
     const auto rolloutSnapshots = CodexParser::scanRolloutRateLimits(codexHomes, 24);
     QHash<QString, CodexSessionRateLimitSnapshot> rolloutByAccount;
     for (const auto &rl : rolloutSnapshots) {
-        rolloutByAccount.insert(rl.creatorAccountId.toLower(), rl);
+        rolloutByAccount.insert(CodexParser::buildProfileKey(rl.creatorAccountId, rl.creatorUserId), rl);
     }
 
     if (!shouldPollNetwork) {
@@ -1145,24 +1244,24 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
     }
 
     lastNetworkPollEpoch = nowEpoch;
-    QHash<QString, CodexAuthSnapshot> authByIdLower;
+    QHash<QString, CodexAuthSnapshot> authByProfile;
     for (CodexAuthSnapshot auth : authSnapshots) {
+        const auto key = CodexParser::profileKey(auth);
+        if (store.is_codex_account_dismissed(key, auth.accountId)) {
+            continue;
+        }
         QString refreshErr;
         bool requiresSignIn = false;
         if (auth.expiresAtEpoch > 0 && auth.expiresAtEpoch <= (nowEpoch + 300)) {
             refreshCodexToken(networkManager, auth, refreshErr, requiresSignIn);
         }
         if (requiresSignIn) {
-            const QString key = CodexParser::buildProfileKey(auth.accountId);
             store.set_profile_sync_status(key, QStringLiteral("sign_in_required"), 0, refreshErr);
             outUpdated = true;
             continue;
         }
 
-        authByIdLower.insert(auth.accountId.toLower(), auth);
-        if (store.is_codex_account_dismissed(CodexParser::buildProfileKey(auth.accountId), auth.accountId)) {
-            continue;
-        }
+        authByProfile.insert(key, auth);
 
         int accountsStatus = 0;
         QByteArray accountsBody;
@@ -1177,21 +1276,25 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                            accountsErr)) {
             const auto discovered = CodexParser::parseAccountsCheckJson(accountsBody);
             for (const auto &acc : discovered) {
-                const QString dKey = CodexParser::buildProfileKey(acc.accountId);
+                const QString dKey = CodexParser::buildProfileKey(acc.accountId, auth.userId, auth.email);
                 if (store.is_codex_account_dismissed(dKey, acc.accountId)) {
                     continue;
                 }
-                const bool hasOwnAuth = authByIdLower.contains(acc.accountId.toLower()) ||
-                                        QFile::exists(resolveCodexProfileFilePath(DefaultPaths::codexProfileDirForAccount(acc.accountId)));
+                const bool hasOwnAuth = std::any_of(authSnapshots.begin(), authSnapshots.end(), [&dKey](const auto &saved) {
+                    return CodexParser::profileKey(saved) == dKey;
+                });
+                if (!hasOwnAuth && store.get_profile(CodexParser::buildProfileKey(acc.accountId))) {
+                    continue;
+                }
                 const bool isUnauthedFreePersonal = !hasOwnAuth &&
                                                     acc.structure == QStringLiteral("personal") &&
                                                     (acc.planType.isEmpty() || acc.planType == QStringLiteral("free"));
                 if (isUnauthedFreePersonal) {
                     continue;
                 }
-                const QString dEmail = !acc.email.isEmpty() ? acc.email : auth.email;
+                const QString dEmail = auth.email.isEmpty() ? acc.email : auth.email;
                 const QString dLabel = CodexParser::buildDisplayLabel(acc.structure, acc.name, dEmail);
-                const QString dDir = hasOwnAuth ? DefaultPaths::codexProfileDirForAccount(acc.accountId) : QString();
+                const QString dDir = hasOwnAuth ? CodexParser::profileDirectory(dKey) : QString();
                 bool dAdded = false;
                 if (store.upsert_codex_profile(dKey, dLabel, dEmail, acc.accountId, acc.structure, acc.name, dDir, acc.planType, &dAdded)) {
                     if (dAdded) {
@@ -1209,13 +1312,13 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             continue;
         }
 
-        const QString aidLower = snap.providerAccountId.toLower();
+        const QString profileKey = snap.accountEmail.toLower();
         const bool isCurrentActive = (!outActiveAccountKey.isEmpty() &&
                                       snap.accountEmail.compare(outActiveAccountKey, Qt::CaseInsensitive) == 0);
         const QString liveState = isCurrentActive ? QStringLiteral("active") : QStringLiteral("background");
 
-        auto authIt = authByIdLower.find(aidLower);
-        if (authIt != authByIdLower.end()) {
+        auto authIt = authByProfile.find(profileKey);
+        if (authIt != authByProfile.end()) {
             int usageStatus = 0;
             QByteArray usageBody;
             QString usageErr;
@@ -1320,7 +1423,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             }
         }
 
-        const auto rolloutIt = rolloutByAccount.constFind(aidLower);
+        const auto rolloutIt = rolloutByAccount.constFind(profileKey);
         if (rolloutIt != rolloutByAccount.constEnd() && rolloutIt->valid) {
             const auto &rl = rolloutIt.value();
             if (rl.primary.hasData) {
@@ -1352,7 +1455,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                 QString()
             );
             outUpdated = true;
-        } else if (authIt == authByIdLower.end() && !snap.agHasData) {
+        } else if (authIt == authByProfile.end() && !snap.agHasData && snap.syncState != QStringLiteral("sign_in_required")) {
             store.set_profile_sync_status(
                 snap.accountEmail,
                 QStringLiteral("sign_in_required"),

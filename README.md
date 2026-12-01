@@ -79,6 +79,8 @@ Enable **Force quit Codex if it stays open** to try a normal quit first, then fo
 
 **Settings → Accounts** has separate tabs for Gemini, Codex, and Claude Code. Start with the provider's sign-in action. Gemini can scan or add folders manually, Codex can import an existing sign-in, and Claude Code can use your current sign-in. The Codex and Claude Code tabs also open their default profile folders.
 
+Codex browser sign-in imports the account automatically. Each signed-in member gets a separate profile, even when several members belong to the same workspace. The switcher also retries unfinished imports with a saved sign-in file when it starts.
+
 Choose from 17 dashboard themes under **Settings → Dashboard**, including Night, Light, Chroma, and Night Chroma.
 
 **Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption.

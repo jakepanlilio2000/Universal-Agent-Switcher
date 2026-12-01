@@ -678,7 +678,9 @@ void ProfileSettingsDialog::updateAccountPlaceholders()
         const bool codex = row->provider == QStringLiteral("codex");
         const auto index = count[codex]++;
         row->agDirEdit->setPlaceholderText(codex
-            ? DefaultPaths::defaultCodexDir(index, row->providerAccountId) : DefaultPaths::placeholderAgDir(index));
+            ? (row->providerAccountId.isEmpty() ? DefaultPaths::defaultCodexDir(index)
+                                               : CodexParser::profileDirectory(row->originalEmail))
+            : DefaultPaths::placeholderAgDir(index));
         if (row->cliHomeEdit) {
             row->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(index));
         }
@@ -716,31 +718,7 @@ void ProfileSettingsDialog::scanFolders()
     if (!m_store) {
         return;
     }
-    int added = m_store->auto_discover_profiles();
-
-    const auto existingSnaps = m_store->load_snapshots();
-    const auto codexAuths = CodexUsageClient::collectAllAuthSnapshots(existingSnaps, m_store.get());
-    for (const auto &auth : codexAuths) {
-        const QString key = CodexParser::buildProfileKey(auth.accountId);
-        if (m_store->is_codex_account_dismissed(key, auth.accountId)) {
-            continue;
-        }
-        const QString structure = (auth.planType == QStringLiteral("team") ||
-                                   auth.planType == QStringLiteral("enterprise") ||
-                                   auth.planType == QStringLiteral("business") ||
-                                   (!auth.defaultOrgTitle.isEmpty() && auth.defaultOrgTitle.compare(QStringLiteral("Personal"), Qt::CaseInsensitive) != 0))
-            ? QStringLiteral("workspace")
-            : QStringLiteral("personal");
-        const QString wsName = (structure == QStringLiteral("workspace") && !auth.defaultOrgTitle.isEmpty())
-            ? auth.defaultOrgTitle
-            : QString();
-        const QString label = CodexParser::buildDisplayLabel(structure, wsName, auth.email);
-        const QString savedDir = auth.isActiveHome ? DefaultPaths::codexProfileDirForAccount(auth.accountId) : auth.profileDir;
-        bool inserted = false;
-        if (m_store->upsert_codex_profile(key, label, auth.email, auth.accountId, structure, wsName, savedDir, auth.planType, &inserted) && inserted) {
-            added++;
-        }
-    }
+    const int added = m_store->auto_discover_profiles();
 
     syncAccountRows();
     if (added > 0) {
@@ -872,7 +850,17 @@ void ProfileSettingsDialog::loadProfiles()
 void ProfileSettingsDialog::syncAccountRows()
 {
     if (m_store) {
-        for (const auto &snapshot : m_store->load_snapshots()) {
+        const auto snapshots = m_store->load_snapshots();
+        std::erase_if(m_rows, [&snapshots](const auto &row) {
+            if (row->originalEmail.isEmpty() || std::any_of(snapshots.begin(), snapshots.end(), [&](const auto &snapshot) {
+                    return row->originalEmail.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
+                })) {
+                return false;
+            }
+            delete row->containerWidget;
+            return true;
+        });
+        for (const auto &snapshot : snapshots) {
             const auto matches = [&snapshot](const QString &key) {
                 return key.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
             };
@@ -1079,7 +1067,7 @@ void ProfileSettingsDialog::saveAndClose()
                 return;
             }
             if (isCodex) {
-                CodexUsageClient::removeCachedProfileDir(deleted.providerAccountId);
+                CodexUsageClient::removeCachedProfileDir(deleted.key);
             }
             m_deletedProfiles.pop_back();
         }

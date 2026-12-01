@@ -2375,7 +2375,7 @@ void AntigravityPollerWorker::performLocalPoll()
 
     const CodexAuthSnapshot activeCodexAuth = CodexUsageClient::readActiveAuth();
     if (activeCodexAuth.valid && !activeCodexAuth.accountId.isEmpty()) {
-        const QString codexKey = CodexParser::buildProfileKey(activeCodexAuth.accountId);
+        const QString codexKey = CodexParser::profileKey(activeCodexAuth);
         const QString codexKeyLower = codexKey.toLower();
         newActiveEmails.insert(codexKeyLower);
 

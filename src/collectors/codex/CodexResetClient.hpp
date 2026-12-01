@@ -27,6 +27,9 @@ private:
     QProcess m_process;
     QElapsedTimer m_lastCheck;
     QString m_accountId;
+    QString m_profileKey;
+    QString m_userId;
+    QString m_email;
     int m_expectedReply{0};
     bool m_redeemed{false};
 };

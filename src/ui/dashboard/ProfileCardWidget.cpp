@@ -712,6 +712,9 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 
     const QString rawLabel = snapshot.label.trimmed().isEmpty() ? m_displayEmail : snapshot.label.trimmed();
     QString titleText = rawLabel;
+    if (isCodex && snapshot.accountStructure == QStringLiteral("workspace") && !snapshot.displayEmail.isEmpty()) {
+        titleText = QStringLiteral("%1 · %2").arg(snapshot.displayEmail, rawLabel);
+    }
     const int maxTitleLen = isCodex ? 27 : 31;
     if (titleText.length() > maxTitleLen) {
         titleText = titleText.left(maxTitleLen - 3) + QStringLiteral("...");

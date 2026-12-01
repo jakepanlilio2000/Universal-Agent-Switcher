@@ -23,6 +23,7 @@
 #include <QClipboard>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QFileInfo>
@@ -107,6 +108,13 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
     m_chromaTimer.setInterval(33);
 
     connect(&m_refreshTimer, &QTimer::timeout, this, &TrayMonitorWindow::reloadQuotas);
+    const QDir codexProfiles(DefaultPaths::codexProfilesRootDir());
+    for (const auto &folder : codexProfiles.entryList({QStringLiteral(".signin-*")}, QDir::Dirs | QDir::Hidden | QDir::NoSymLinks)) {
+        const auto path = codexProfiles.filePath(folder + QStringLiteral("/auth.json"));
+        if (QFileInfo(path).isFile() && !QFileInfo(path).isSymLink()) {
+            QTimer::singleShot(0, this, [this, path] { completeCodexSignIn(path, 40); });
+        }
+    }
     if (enableBackgroundCollectors) {
         m_codexReset = std::make_unique<CodexResetClient>(m_store);
         connect(m_codexReset.get(), &CodexResetClient::completed, this, [this](bool redeemed) {
@@ -799,7 +807,7 @@ void TrayMonitorWindow::reloadQuotas()
             const auto &snap = visibleSnapshots[i];
             const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
             const bool isLive = snap.isCodex()
-                ? activeCodex.valid && snap.providerAccountId.compare(activeCodex.accountId, Qt::CaseInsensitive) == 0
+                ? activeCodex.valid && snap.accountEmail == CodexParser::profileKey(activeCodex)
                 : liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active");
             const QString liveSurface = (liveIt != liveSessions.constEnd()) ? liveIt->surface : QString();
             const QStringList liveSurfaces = (liveIt != liveSessions.constEnd()) ? liveIt->surfaces : QStringList{};
@@ -1811,11 +1819,10 @@ void TrayMonitorWindow::startSignInCodexAccount(const QString &hintLabel)
             return;
         }
         const QString path = QDir(directory->path()).filePath(QStringLiteral("auth.json"));
-        if (!importCodexLogin(path) && QFileInfo::exists(path)) {
+        if (QFileInfo(path).isFile()) {
             directory->setAutoRemove(false);
-            showActivityBanner(QStringLiteral("Import the sign-in file to finish adding the account: %1").arg(path),
-                               QStringLiteral("warning"), 25000);
         }
+        completeCodexSignIn(path, 40);
     });
     QTimer::singleShot(300000, process, [process]() { process->kill(); });
     process->start();
@@ -1832,6 +1839,27 @@ bool TrayMonitorWindow::importCodexLogin(const QString &path, QWidget *dialogPar
         }
         return false;
     }
+    codexLoginSaved();
+    return true;
+}
+
+void TrayMonitorWindow::completeCodexSignIn(const QString &path, int retries)
+{
+    QString error;
+    bool busy = false;
+    if (CodexUsageClient::importAuthFile(*m_store, path, error, DefaultPaths::codexProfilesRootDir(), &busy)) {
+        QFile::remove(path);
+        QDir().rmdir(QFileInfo(path).absolutePath());
+        codexLoginSaved();
+    } else if (busy && retries > 0) {
+        QTimer::singleShot(500, this, [this, path, retries] { completeCodexSignIn(path, retries - 1); });
+    } else {
+        showActivityBanner(error, QStringLiteral("warning"), 8000);
+    }
+}
+
+void TrayMonitorWindow::codexLoginSaved()
+{
     if (m_settingsDialog && m_settingsDialog->isVisible()) {
         m_settingsDialog->syncAccountRows();
     }
@@ -1840,7 +1868,6 @@ bool TrayMonitorWindow::importCodexLogin(const QString &path, QWidget *dialogPar
         m_poller->poll_now();
     }
     showActivityBanner(QStringLiteral("Codex sign-in saved."), QStringLiteral("success"), 7000);
-    return true;
 }
 
 void TrayMonitorWindow::startSignInNewAccount()
@@ -1899,6 +1926,9 @@ void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, bool codex,
         }
 
         QString itemText = snap.label.trimmed().isEmpty() ? snap.visibleEmail() : snap.label.trimmed();
+        if (codex && snap.accountStructure == QStringLiteral("workspace") && !snap.displayEmail.isEmpty()) {
+            itemText += QStringLiteral(" (%1)").arg(snap.displayEmail);
+        }
         itemText.replace(u'&', QStringLiteral("&&"));
         const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
         if (liveIt != liveSessions.constEnd()) {
@@ -2071,11 +2101,11 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
             };
             const auto outcome = std::make_shared<Outcome>();
             const auto folder = targetSnap->agUserDir;
-            const auto accountId = targetSnap->providerAccountId;
+            const auto profileKey = targetSnap->accountEmail;
             const bool force = m_quotaPreferences.forceRestartCodexDesktop;
-            auto *worker = QThread::create([outcome, folder, accountId, force] {
+            auto *worker = QThread::create([outcome, folder, profileKey, force] {
                 outcome->switched = CodexUsageClient::switchActiveCodexProfile(
-                    folder, accountId, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome, force](QString &error) {
+                    folder, profileKey, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome, force](QString &error) {
                         const auto closed = IdeLauncher::closeCodexDesktop(error, force);
                         outcome->restart = closed.value_or(false);
                         if (QThread::currentThread()->isInterruptionRequested()) {
@@ -2107,7 +2137,7 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
             return;
         }
         QString switchErr;
-        if (!CodexUsageClient::switchActiveCodexProfile(targetSnap->agUserDir, targetSnap->providerAccountId, switchErr)) {
+        if (!CodexUsageClient::switchActiveCodexProfile(targetSnap->agUserDir, targetSnap->accountEmail, switchErr)) {
             showActivityBanner(
                 switchErr.isEmpty() ? QStringLiteral("Could not switch Codex profile.") : switchErr,
                 QStringLiteral("warning"),
@@ -2269,7 +2299,7 @@ void TrayMonitorWindow::maybeSwitchCodex()
         return;
     }
     if (const auto best = CodexUsageClient::selectAutoSwitchProfile(
-            m_store->load_snapshots(), active.accountId, m_quotaPreferences)) {
+            m_store->load_snapshots(), CodexParser::profileKey(active), m_quotaPreferences)) {
         switchProfile(best->accountEmail, QStringLiteral("codex_default"), false);
     }
 }
@@ -2316,10 +2346,10 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
         return;
     }
     if (isCodex) {
-        CodexUsageClient::removeCachedProfileDir(aid);
+        CodexUsageClient::removeCachedProfileDir(accountEmail);
     }
     if (m_settingsDialog && m_settingsDialog->isVisible()) {
-        m_settingsDialog->reloadFromStore();
+        m_settingsDialog->syncAccountRows();
     }
     reloadQuotas();
     showActivityBanner(QStringLiteral("Removed %1.").arg(removedLabel), QStringLiteral("info"), 3500);
