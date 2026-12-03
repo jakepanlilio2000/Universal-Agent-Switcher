@@ -716,6 +716,19 @@ bool QuotaStore::replace_antigravity_quotas(const QString &accountEmail,
     return db.commit();
 }
 
+bool QuotaStore::clear_codex_quotas(const QString &accountKey)
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    ScopedDb scoped(m_connectionName, m_dbPath, m_creatorThreadId, m_initialized);
+    if (!scoped.isValid()) {
+        return false;
+    }
+    QSqlQuery query(scoped.db);
+    query.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE account_email = :key AND pool_group = 'codex';"));
+    query.bindValue(QStringLiteral(":key"), accountKey);
+    return query.exec();
+}
+
 bool QuotaStore::upsert_antigravity_quota(const QString &accountEmail,
                                          const QString &modelGroup,
                                          const QString &windowType,

@@ -59,6 +59,12 @@ bool isNewerCodexLogin(const CodexAuthSnapshot &candidate, const CodexAuthSnapsh
             candidate.expiresAtEpoch > current.expiresAtEpoch);
 }
 
+bool isCodexTeamPlan(const QString &plan)
+{
+    const auto tier = QuotaStore::normalize_tier(plan);
+    return tier == QStringLiteral("team") || tier == QStringLiteral("business");
+}
+
 int64_t parseIsoEpoch(const QString &isoStr)
 {
     if (isoStr.trimmed().isEmpty()) {
@@ -86,7 +92,7 @@ QString epochToIsoUtc(int64_t epochSecs)
 CodexRateLimitWindow parseApiWindow(const QJsonObject &winObj, int64_t nowEpoch)
 {
     CodexRateLimitWindow win;
-    if (winObj.isEmpty() || !winObj.contains(QStringLiteral("used_percent"))) {
+    if (!winObj.value(QStringLiteral("used_percent")).isDouble()) {
         return win;
     }
     const double usedPct = std::clamp(winObj.value(QStringLiteral("used_percent")).toDouble(0.0), 0.0, 100.0);
@@ -155,6 +161,8 @@ bool performHttpGet(QNetworkAccessManager &mgr,
     req.setRawHeader("Authorization", QStringLiteral("Bearer %1").arg(accessToken).toUtf8());
     req.setRawHeader("User-Agent", "codex-cli/0.171.0");
     req.setRawHeader("Accept", "application/json");
+    req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     if (!accountIdHeader.trimmed().isEmpty()) {
         req.setRawHeader("ChatGPT-Account-Id", accountIdHeader.trimmed().toUtf8());
     }
@@ -544,6 +552,7 @@ CodexUsageReport CodexParser::parseUsageJson(const QByteArray &bytes, int64_t no
     const int64_t effectiveNow = nowEpoch > 0 ? nowEpoch : QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
     const QJsonObject root = doc.object();
     report.accountId = root.value(QStringLiteral("account_id")).toString().trimmed();
+    report.userId = root.value(QStringLiteral("user_id")).toString().trimmed();
     report.email = root.value(QStringLiteral("email")).toString().trimmed();
     report.planType = root.value(QStringLiteral("plan_type")).toString().trimmed().toLower();
     report.rateLimitReachedType = root.value(QStringLiteral("rate_limit_reached_type")).toString().trimmed();
@@ -1235,7 +1244,8 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             const bool isCurrentActive = (!outActiveAccountKey.isEmpty() &&
                                           snap.accountEmail.compare(outActiveAccountKey, Qt::CaseInsensitive) == 0);
             const QString desiredState = isCurrentActive ? QStringLiteral("active") : QStringLiteral("background");
-            if (snap.agHasData && snap.syncState != QStringLiteral("sign_in_required") && snap.syncState != desiredState) {
+            if (snap.agHasData && snap.syncState != QStringLiteral("sign_in_required")
+                && snap.syncState != QStringLiteral("sync_error") && snap.syncState != desiredState) {
                 store.set_profile_sync_status(snap.accountEmail, desiredState, snap.lastSyncedEpoch, QString());
                 outUpdated = true;
             }
@@ -1317,44 +1327,57 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                                       snap.accountEmail.compare(outActiveAccountKey, Qt::CaseInsensitive) == 0);
         const QString liveState = isCurrentActive ? QStringLiteral("active") : QStringLiteral("background");
 
+        bool teamQuota = isCodexTeamPlan(snap.detectedTier);
         auto authIt = authByProfile.find(profileKey);
         if (authIt != authByProfile.end()) {
+            teamQuota |= isCodexTeamPlan(authIt->planType);
             int usageStatus = 0;
             QByteArray usageBody;
             QString usageErr;
-            if (performHttpGet(networkManager,
-                               QUrl(QString::fromLatin1(kUsageEndpoint)),
-                               authIt->accessToken,
-                               snap.providerAccountId,
-                               8000,
-                               usageStatus,
-                               usageBody,
-                               usageErr)) {
-                const CodexUsageReport report = CodexParser::parseUsageJson(usageBody, nowEpoch);
-                const bool accountMatches = report.accountId.isEmpty() ||
-                                            report.accountId.compare(snap.providerAccountId, Qt::CaseInsensitive) == 0;
-                if (report.valid && accountMatches) {
-                    if (report.primary.hasData) {
-                        store.upsert_antigravity_quota(
-                            snap.accountEmail,
-                            QStringLiteral("codex"),
-                            QStringLiteral("5h"),
-                            QStringLiteral("codex"),
-                            report.primary.remainingFraction,
-                            report.primary.resetTimeIso,
-                            nowEpoch
-                        );
+            const auto fetchUsage = [&] {
+                usageErr.clear();
+                return performHttpGet(networkManager, QUrl(QString::fromLatin1(kUsageEndpoint)), authIt->accessToken,
+                                      snap.providerAccountId, 8000, usageStatus, usageBody, usageErr);
+            };
+            bool fetched = fetchUsage();
+            if (!fetched && (usageStatus == 401 || usageStatus == 403)) {
+                QString refreshErr;
+                bool requiresSignIn = false;
+                if (refreshCodexToken(networkManager, *authIt, refreshErr, requiresSignIn)) {
+                    fetched = fetchUsage();
+                } else if (requiresSignIn) {
+                    store.set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, refreshErr);
+                    outUpdated = true;
+                    continue;
+                }
+            }
+
+            if (fetched) {
+                const auto report = CodexParser::parseUsageJson(usageBody, nowEpoch);
+                teamQuota |= isCodexTeamPlan(report.planType);
+                const bool workspaceMatches = report.accountId.isEmpty()
+                    ? !teamQuota : report.accountId.compare(snap.providerAccountId, Qt::CaseInsensitive) == 0;
+                const bool hasUserIds = !report.userId.isEmpty() && !authIt->userId.isEmpty();
+                const bool hasEmails = !report.email.isEmpty() && !authIt->email.isEmpty();
+                const bool memberMatches = hasUserIds ? report.userId == authIt->userId
+                    : hasEmails ? report.email.compare(authIt->email, Qt::CaseInsensitive) == 0 : !teamQuota;
+                if (report.valid && workspaceMatches && memberMatches) {
+                    std::vector<AntigravityQuotaRecord> quotas;
+                    const auto addWindow = [&](const CodexRateLimitWindow &window, const QString &duration) {
+                        if (window.hasData) {
+                            quotas.push_back({snap.accountEmail, QStringLiteral("codex"), duration, QStringLiteral("codex"),
+                                              window.remainingFraction, window.resetTimeIso, nowEpoch});
+                        }
+                    };
+                    addWindow(report.primary, QStringLiteral("5h"));
+                    addWindow(report.secondary, QStringLiteral("weekly"));
+                    const bool missingCachedWindow = (!report.primary.hasData && snap.primaryFiveHour().hasData)
+                        || (!report.secondary.hasData && snap.primaryWeekly().hasData);
+                    if (teamQuota && missingCachedWindow) {
+                        store.clear_codex_quotas(snap.accountEmail);
                     }
-                    if (report.secondary.hasData) {
-                        store.upsert_antigravity_quota(
-                            snap.accountEmail,
-                            QStringLiteral("codex"),
-                            QStringLiteral("weekly"),
-                            QStringLiteral("codex"),
-                            report.secondary.remainingFraction,
-                            report.secondary.resetTimeIso,
-                            nowEpoch
-                        );
+                    if (!quotas.empty()) {
+                        store.replace_antigravity_quotas(snap.accountEmail, quotas);
                     }
                     if (!report.planType.isEmpty()) {
                         store.set_profile_detected_tier(snap.accountEmail, report.planType);
@@ -1363,68 +1386,22 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                     outUpdated = true;
                     continue;
                 }
-            } else if (usageStatus == 401 || usageStatus == 403) {
-                QString refreshErr;
-                bool requiresSignIn = false;
-                if (refreshCodexToken(networkManager, *authIt, refreshErr, requiresSignIn)) {
-                    int retryStatus = 0;
-                    QByteArray retryBody;
-                    QString retryErr;
-                    if (performHttpGet(networkManager,
-                                       QUrl(QString::fromLatin1(kUsageEndpoint)),
-                                       authIt->accessToken,
-                                       snap.providerAccountId,
-                                       8000,
-                                       retryStatus,
-                                       retryBody,
-                                       retryErr)) {
-                        const CodexUsageReport report = CodexParser::parseUsageJson(retryBody, nowEpoch);
-                        const bool accountMatches = report.accountId.isEmpty() ||
-                                                    report.accountId.compare(snap.providerAccountId, Qt::CaseInsensitive) == 0;
-                        if (report.valid && accountMatches) {
-                            if (report.primary.hasData) {
-                                store.upsert_antigravity_quota(
-                                    snap.accountEmail,
-                                    QStringLiteral("codex"),
-                                    QStringLiteral("5h"),
-                                    QStringLiteral("codex"),
-                                    report.primary.remainingFraction,
-                                    report.primary.resetTimeIso,
-                                    nowEpoch
-                                );
-                            }
-                            if (report.secondary.hasData) {
-                                store.upsert_antigravity_quota(
-                                    snap.accountEmail,
-                                    QStringLiteral("codex"),
-                                    QStringLiteral("weekly"),
-                                    QStringLiteral("codex"),
-                                    report.secondary.remainingFraction,
-                                    report.secondary.resetTimeIso,
-                                    nowEpoch
-                                );
-                            }
-                            if (!report.planType.isEmpty()) {
-                                store.set_profile_detected_tier(snap.accountEmail, report.planType);
-                            }
-                            store.set_profile_sync_status(snap.accountEmail, liveState, nowEpoch, QString());
-                            outUpdated = true;
-                            continue;
-                        }
-                    }
-                } else if (requiresSignIn) {
-                    store.set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, refreshErr);
-                    outUpdated = true;
-                    continue;
+                if (teamQuota && snap.agHasData) {
+                    store.clear_codex_quotas(snap.accountEmail);
                 }
-            } else if (!usageErr.isEmpty()) {
+                usageErr = workspaceMatches && memberMatches
+                    ? QStringLiteral("Codex did not report quota windows for this member.")
+                    : QStringLiteral("Could not verify that the quota belongs to this Codex member.");
+            }
+            if (!usageErr.isEmpty()) {
                 store.set_profile_sync_status(snap.accountEmail, QStringLiteral("sync_error"), 0, usageErr);
                 outUpdated = true;
             }
         }
 
         const auto rolloutIt = rolloutByAccount.constFind(profileKey);
-        if (rolloutIt != rolloutByAccount.constEnd() && rolloutIt->valid) {
+        // A resumed session may contain usage from a different member than its creator.
+        if (!teamQuota && rolloutIt != rolloutByAccount.constEnd() && rolloutIt->valid) {
             const auto &rl = rolloutIt.value();
             if (rl.primary.hasData) {
                 store.upsert_antigravity_quota(

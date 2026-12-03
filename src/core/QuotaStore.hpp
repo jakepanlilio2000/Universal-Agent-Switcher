@@ -143,6 +143,7 @@ public:
 
     bool replace_antigravity_quotas(const QString &accountEmail,
                                     const std::vector<AntigravityQuotaRecord> &quotas);
+    bool clear_codex_quotas(const QString &accountKey);
 
     bool upsert_antigravity_quota(const QString &accountEmail,
                                   const QString &modelGroup,

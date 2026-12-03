@@ -24,6 +24,7 @@ struct CodexRateLimitWindow {
 
 struct CodexUsageReport {
     QString accountId;
+    QString userId;
     QString email;
     QString planType;
     CodexRateLimitWindow primary;
