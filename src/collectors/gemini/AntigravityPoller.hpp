@@ -215,6 +215,7 @@ private:
     QSet<QString> m_inflightBackgroundEmails;
     QStringList m_pendingProfileDirs;
     bool m_localPollInProgress{false};
+    bool m_backgroundPollInProgress{false};
     bool m_pendingLocalPoll{false};
     bool m_pendingBackgroundPoll{false};
     bool m_forceRemoteSshNow{false};

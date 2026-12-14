@@ -42,15 +42,3 @@ bool AutostartManager::set_enabled(bool enabled, const QString &keyName, const Q
     return true;
 #endif
 }
-
-bool AutostartManager::sync_executable_path(const QString &keyName)
-{
-#ifdef Q_OS_WIN
-    if (is_enabled(keyName)) {
-        return set_enabled(true, keyName);
-    }
-    return true;
-#else
-    return true;
-#endif
-}

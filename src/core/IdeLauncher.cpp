@@ -698,7 +698,7 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
             (snap.geminiWeekly.hasData && snap.geminiWeekly.remainingFraction <= 0.0)) {
             continue;
         }
-        if (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required")) {
+        if (snap.needsCodexSignIn() || (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required"))) {
             continue;
         }
 

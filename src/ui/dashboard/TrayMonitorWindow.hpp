@@ -11,6 +11,7 @@
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
+#include <QElapsedTimer>
 #include <QHideEvent>
 #include <QList>
 #include <QMouseEvent>
@@ -140,7 +141,7 @@ private:
 
     std::shared_ptr<QuotaStore> m_store;
     QuotaPreferences m_quotaPreferences;
-    int64_t m_lastCodexSwitchAttempt{0};
+    QElapsedTimer m_lastCodexSwitch;
     std::unique_ptr<AntigravityPoller> m_poller;
     std::unique_ptr<CliTelemetryServer> m_telemetryServer;
     std::unique_ptr<CodexResetClient> m_codexReset;

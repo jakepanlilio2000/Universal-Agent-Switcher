@@ -71,7 +71,7 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 | **Gemini** | Track Antigravity quota, switch saved accounts, or route Gemini CLI requests through an available profile with the bundled `gemini-pool` utility. |
 | **Claude Code** | Save an existing sign-in or add another account. Each saved profile opens Claude Code in its own configuration directory. |
 
-Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The account switch uses recent quota readings and checks your threshold before selecting another saved account. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
+Open **Settings → General** to set the refresh interval or enable automatic Codex switching. When the active account's lowest fresh quota reading reaches your threshold, the switcher looks for a saved account with more quota remaining. The selected account becomes the default for new Codex sessions. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
 
 On Windows and macOS, **Restart Codex desktop when I switch accounts** closes the running desktop app during a manual default or desktop switch and reopens it with the selected saved sign-in. The option is off by default. If Codex stays open, quit it and retry the switch.
 
@@ -80,6 +80,8 @@ Enable **Force quit Codex if it stays open** to try a normal quit first, then fo
 **Settings → Accounts** has separate tabs for Gemini, Codex, and Claude Code. Start with the provider's sign-in action. Gemini can scan or add folders manually, Codex can import an existing sign-in, and Claude Code can use your current sign-in. The Codex and Claude Code tabs also open their default profile folders.
 
 Codex browser sign-in imports the account automatically. Each signed-in member gets a separate profile, even when several members belong to the same workspace. The switcher also retries unfinished imports with a saved sign-in file when it starts.
+
+The switcher reuses a newer saved sign-in for the same Codex member and workspace, and renews expired access when possible. If ChatGPT requires you to sign in again, choose **Sign In** on the existing card and select the same account and workspace. You can keep the profile and its settings.
 
 Choose from 17 dashboard themes under **Settings → Dashboard**, including Night, Light, Chroma, and Night Chroma.
 

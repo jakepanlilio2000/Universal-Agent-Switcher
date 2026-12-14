@@ -2449,10 +2449,12 @@ void AntigravityPollerWorker::performBackgroundPoll()
     if (!m_running || !m_store) {
         return;
     }
-    if (m_localPollInProgress) {
+    if (m_localPollInProgress || m_backgroundPollInProgress) {
         m_pendingBackgroundPoll = true;
         return;
     }
+    m_backgroundPollInProgress = true;
+    m_pendingBackgroundPoll = false;
     if (!m_networkManager) {
         m_networkManager = std::make_unique<QNetworkAccessManager>(this);
     }
@@ -2537,6 +2539,10 @@ void AntigravityPollerWorker::performBackgroundPoll()
     }
     if (codexUpdated) {
         emit quotas_updated();
+    }
+    m_backgroundPollInProgress = false;
+    if (m_running && m_pendingBackgroundPoll) {
+        QTimer::singleShot(0, this, &AntigravityPollerWorker::performBackgroundPoll);
     }
 }
 

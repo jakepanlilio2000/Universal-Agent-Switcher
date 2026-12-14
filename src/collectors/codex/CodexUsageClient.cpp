@@ -54,8 +54,8 @@ bool sameCodexLogin(const CodexAuthSnapshot &first, const CodexAuthSnapshot &sec
 
 bool isNewerCodexLogin(const CodexAuthSnapshot &candidate, const CodexAuthSnapshot &current)
 {
-    return candidate.lastRefreshEpoch > current.lastRefreshEpoch ||
-           (candidate.lastRefreshEpoch == current.lastRefreshEpoch &&
+    return candidate.lastRefreshMs > current.lastRefreshMs ||
+           (candidate.lastRefreshMs == current.lastRefreshMs &&
             candidate.expiresAtEpoch > current.expiresAtEpoch);
 }
 
@@ -214,7 +214,8 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     const QByteArray originalBytes = savedAuth.readAll();
     savedAuth.close();
     const auto original = CodexParser::parseAuthJsonBytes(originalBytes);
-    if (CodexParser::profileKey(original) != CodexParser::profileKey(auth) || original.refreshToken != auth.refreshToken) {
+    if (!original.valid || CodexParser::profileKey(original) != CodexParser::profileKey(auth)
+        || original.refreshToken != auth.refreshToken || original.accessToken != auth.accessToken) {
         outError = QStringLiteral("The Codex login changed. Refresh again.");
         return false;
     }
@@ -228,7 +229,10 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     req.setRawHeader("Accept", "application/json");
 
-    QNetworkReply *reply = mgr.post(req, postData.toString(QUrl::FullyEncoded).toUtf8());
+    req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    // A literal plus in form data would otherwise be decoded as a space.
+    QNetworkReply *reply = mgr.post(req, postData.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"));
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
@@ -243,8 +247,30 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     const auto replyErr = reply->error();
     reply->deleteLater();
 
+    // Codex itself can rotate credentials while our request is in flight.
+    if (!savedAuth.open(QIODevice::ReadOnly)) {
+        outError = QStringLiteral("Could not recheck the saved Codex login.");
+        return false;
+    }
+    const QByteArray currentBytes = savedAuth.readAll();
+    savedAuth.close();
+    if (currentBytes != originalBytes) {
+        const auto current = CodexParser::parseAuthJsonBytes(currentBytes, auth.authFilePath, auth.profileDir, auth.isActiveHome);
+        if (current.valid && CodexParser::profileKey(current) == CodexParser::profileKey(original)
+            && isNewerCodexLogin(current, original)) {
+            auth = current;
+            return true;
+        }
+        outError = QStringLiteral("The Codex login changed. Refresh again.");
+        return false;
+    }
+
     if (replyErr != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
-        if (statusCode == 400 || statusCode == 401 || statusCode == 403) {
+        const auto error = QJsonDocument::fromJson(respBytes).object().value(QStringLiteral("error"));
+        const auto code = error.isString() ? error.toString() : error.toObject().value(QStringLiteral("code")).toString();
+        if (statusCode == 401 || ((statusCode == 400 || statusCode == 403) &&
+            (code == QStringLiteral("invalid_grant") || code == QStringLiteral("refresh_token_expired")
+             || code == QStringLiteral("refresh_token_reused") || code == QStringLiteral("refresh_token_invalidated")))) {
             outRequiresSignIn = true;
             outError = QStringLiteral("Codex session expired; sign in again.");
         } else {
@@ -267,61 +293,38 @@ bool refreshCodexToken(QNetworkAccessManager &mgr,
     }
     const QString newRefresh = respObj.value(QStringLiteral("refresh_token")).toString().trimmed();
     const QString newIdToken = respObj.value(QStringLiteral("id_token")).toString().trimmed();
-    const int expiresIn = respObj.value(QStringLiteral("expires_in")).toInt(3600);
-    const int64_t nowEpoch = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
+    QJsonObject root = QJsonDocument::fromJson(originalBytes).object();
+    QJsonObject tokensObj = root.value(QStringLiteral("tokens")).toObject();
+    tokensObj.insert(QStringLiteral("access_token"), newAccess);
+    if (!newRefresh.isEmpty()) {
+        tokensObj.insert(QStringLiteral("refresh_token"), newRefresh);
+    }
+    if (!newIdToken.isEmpty()) {
+        tokensObj.insert(QStringLiteral("id_token"), newIdToken);
+    }
+    root.insert(QStringLiteral("tokens"), tokensObj);
+    root.insert(QStringLiteral("last_refresh"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    const QByteArray serialized = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    const auto refreshed = CodexParser::parseAuthJsonBytes(serialized, auth.authFilePath, auth.profileDir, auth.isActiveHome);
+    if (!refreshed.valid || CodexParser::profileKey(refreshed) != CodexParser::profileKey(original)) {
+        outError = QStringLiteral("The refreshed Codex credentials belong to a different profile. Sign in again.");
+        outRequiresSignIn = true;
+        return false;
+    }
+    if (!writeBytesAtomically(auth.authFilePath, serialized)) {
+        outError = QStringLiteral("Could not save the refreshed Codex login.");
+        return false;
+    }
 
-    if (!auth.authFilePath.isEmpty()) {
-        QFile f(auth.authFilePath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray currentBytes = f.readAll();
-            f.close();
-            const QJsonDocument existingDoc = QJsonDocument::fromJson(currentBytes);
-            if (currentBytes != originalBytes) {
-                outError = QStringLiteral("The Codex login changed. Refresh again.");
-                return false;
-            }
-            if (existingDoc.isObject()) {
-                QJsonObject root = existingDoc.object();
-                QJsonObject tokensObj = root.value(QStringLiteral("tokens")).toObject();
-                tokensObj.insert(QStringLiteral("access_token"), newAccess);
-                if (!newRefresh.isEmpty()) {
-                    tokensObj.insert(QStringLiteral("refresh_token"), newRefresh);
-                }
-                if (!newIdToken.isEmpty()) {
-                    tokensObj.insert(QStringLiteral("id_token"), newIdToken);
-                }
-                root.insert(QStringLiteral("tokens"), tokensObj);
-                root.insert(QStringLiteral("last_refresh"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-                const QByteArray serialized = QJsonDocument(root).toJson(QJsonDocument::Indented);
-                const auto refreshed = CodexParser::parseAuthJsonBytes(serialized);
-                if (!refreshed.valid || CodexParser::profileKey(refreshed) != CodexParser::profileKey(original)) {
-                    outError = QStringLiteral("The refreshed Codex credentials belong to a different profile. Sign in again.");
-                    outRequiresSignIn = true;
-                    return false;
-                }
-                if (!writeBytesAtomically(auth.authFilePath, serialized)) {
-                    outError = QStringLiteral("Could not save the refreshed Codex login.");
-                    return false;
-                }
-
-                if (auth.isActiveHome) {
-                    const QString profileAuthPath = CodexParser::profileDirectory(CodexParser::profileKey(auth))
-                        + QStringLiteral("/auth.json");
-                    if (QDir::cleanPath(QDir::fromNativeSeparators(profileAuthPath)).compare(
-                            QDir::cleanPath(QDir::fromNativeSeparators(auth.authFilePath)), Qt::CaseInsensitive) != 0) {
-                        writeBytesAtomically(profileAuthPath, serialized);
-                    }
-                }
-            }
+    auth = refreshed;
+    if (auth.isActiveHome) {
+        const auto profilePath = QDir(CodexParser::profileDirectory(CodexParser::profileKey(auth))).filePath(QStringLiteral("auth.json"));
+        QFile backup(profilePath);
+        if (!backup.exists() || (backup.open(QIODevice::ReadOnly) && backup.readAll() == originalBytes)) {
+            backup.close();
+            writeBytesAtomically(profilePath, serialized);
         }
     }
-
-    auth.accessToken = newAccess;
-    if (!newRefresh.isEmpty()) {
-        auth.refreshToken = newRefresh;
-    }
-    auth.expiresAtEpoch = nowEpoch + expiresIn;
-    auth.lastRefreshEpoch = nowEpoch;
     return true;
 }
 
@@ -392,7 +395,8 @@ CodexAuthSnapshot CodexParser::parseAuthJsonBytes(const QByteArray &bytes,
 
     const QJsonObject root = doc.object();
     out.authMode = root.value(QStringLiteral("auth_mode")).toString().trimmed();
-    out.lastRefreshEpoch = parseIsoEpoch(root.value(QStringLiteral("last_refresh")).toString());
+    const auto refreshedAt = QDateTime::fromString(root.value(QStringLiteral("last_refresh")).toString(), Qt::ISODateWithMs);
+    out.lastRefreshMs = refreshedAt.isValid() ? refreshedAt.toMSecsSinceEpoch() : 0;
 
     const QJsonObject tokens = root.value(QStringLiteral("tokens")).toObject();
     out.accessToken = tokens.value(QStringLiteral("access_token")).toString().trimmed();
@@ -797,7 +801,7 @@ std::optional<ProfileSnapshot> CodexUsageClient::selectAutoSwitchProfile(const s
     }
     const auto now = QDateTime::currentDateTimeUtc();
     const auto nowEpoch = now.toSecsSinceEpoch();
-    const auto remaining = [&](const ProfileSnapshot &profile) -> std::optional<double> {
+    const auto remaining = [&](const ProfileSnapshot &profile, bool requireFreshWindows) -> std::optional<double> {
         if (profile.syncState == QStringLiteral("sign_in_required") || profile.syncState == QStringLiteral("sync_error")) {
             return std::nullopt;
         }
@@ -807,25 +811,29 @@ std::optional<ProfileSnapshot> CodexUsageClient::selectAutoSwitchProfile(const s
                 continue;
             }
             const auto reset = QDateTime::fromString(window->resetTimeIso, Qt::ISODate);
-            if ((reset.isValid() && reset <= now) || window->polledAtEpoch > nowEpoch ||
+            if ((reset.isValid() && reset <= now) || window->polledAtEpoch <= 0 || window->polledAtEpoch > nowEpoch ||
                 nowEpoch - window->polledAtEpoch > 2 * preferences.refreshSeconds ||
-                !std::isfinite(window->remainingFraction)) {
-                return std::nullopt;
+                !std::isfinite(window->remainingFraction) ||
+                window->remainingFraction < 0.0 || window->remainingFraction > 1.0) {
+                if (requireFreshWindows) {
+                    return std::nullopt;
+                }
+                continue;
             }
             fraction = std::min(fraction.value_or(1.0), window->remainingFraction);
         }
         return fraction;
     };
-    const double threshold = preferences.switchPercent / 100.0;
-    const auto currentRemaining = remaining(*current);
-    if (!currentRemaining || *currentRemaining > threshold) {
+    // A fresh low window is enough to leave, but every known window must be fresh to switch in.
+    const auto currentRemaining = remaining(*current, false);
+    if (!currentRemaining || std::lround(*currentRemaining * 100.0) > preferences.switchPercent) {
         return std::nullopt;
     }
     const QString profilesRoot = DefaultPaths::codexProfilesRootDir();
     std::vector<ProfileSnapshot> candidates;
     for (const auto &profile : snapshots) {
         if (profile.isCodex() && profile.accountEmail != current->accountEmail && !profile.agUserDir.isEmpty() &&
-            !profile.providerAccountId.isEmpty() && remaining(profile).value_or(0.0) > threshold &&
+            !profile.providerAccountId.isEmpty() && remaining(profile, true).value_or(0.0) > *currentRemaining &&
             !readSavedLogin(profile.agUserDir, profile.accountEmail, profilesRoot).isEmpty()) {
             candidates.push_back(profile);
         }
@@ -862,16 +870,30 @@ static bool mirrorActiveAuthToProfiles(const QuotaStore *store, const QString &p
 
     if (QFile::exists(backupPath)) {
         QFile bf(backupPath);
-        if (bf.open(QIODevice::ReadOnly)) {
-            const CodexAuthSnapshot existing = CodexParser::parseAuthJsonBytes(bf.readAll(), backupPath, backupDir, false);
-            bf.close();
-            if (existing.valid) {
-                if (!sameCodexLogin(existing, active)) {
-                    return false;
-                }
-                if (isNewerCodexLogin(existing, active)) {
+        if (!bf.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        const auto savedBytes = bf.readAll();
+        bf.close();
+        if (savedBytes == bytes) {
+            return true;
+        }
+        const auto existing = CodexParser::parseAuthJsonBytes(savedBytes);
+        if (existing.valid) {
+            if (!sameCodexLogin(existing, active) || CodexParser::profileKey(existing) != key) {
+                return false;
+            }
+            if (isNewerCodexLogin(existing, active)) {
+                // During a switch only back up the outgoing login. During sync recover
+                // a newer sign-in for this exact member without undoing a sign-out.
+                if (!store) {
                     return true;
                 }
+                if (!activeFile.open(QIODevice::ReadOnly) || activeFile.readAll() != bytes) {
+                    return false;
+                }
+                activeFile.close();
+                return writeBytesAtomically(activePath, savedBytes);
             }
         }
     }
@@ -1078,14 +1100,8 @@ std::vector<CodexAuthSnapshot> CodexUsageClient::collectAllAuthSnapshots(const s
         }
         const QString aidLower = CodexParser::profileKey(snap);
         const auto existingIt = byAccount.constFind(aidLower);
-        if (existingIt == byAccount.constEnd()) {
+        if (existingIt == byAccount.constEnd() || (sameCodexLogin(snap, *existingIt) && isNewerCodexLogin(snap, *existingIt))) {
             byAccount.insert(aidLower, snap);
-        } else {
-            const bool preferNew = snap.isActiveHome ||
-                (!existingIt->isActiveHome && isNewerCodexLogin(snap, *existingIt));
-            if (preferNew) {
-                byAccount.insert(aidLower, snap);
-            }
         }
     }
 
@@ -1255,20 +1271,24 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
 
     lastNetworkPollEpoch = nowEpoch;
     QHash<QString, CodexAuthSnapshot> authByProfile;
+    QSet<QString> attemptedRefresh;
     for (CodexAuthSnapshot auth : authSnapshots) {
         const auto key = CodexParser::profileKey(auth);
         if (store.is_codex_account_dismissed(key, auth.accountId)) {
             continue;
         }
-        QString refreshErr;
-        bool requiresSignIn = false;
-        if (auth.expiresAtEpoch > 0 && auth.expiresAtEpoch <= (nowEpoch + 300)) {
-            refreshCodexToken(networkManager, auth, refreshErr, requiresSignIn);
-        }
-        if (requiresSignIn) {
-            store.set_profile_sync_status(key, QStringLiteral("sign_in_required"), 0, refreshErr);
-            outUpdated = true;
-            continue;
+        // Let Codex keep using a valid access token. Refresh once per poll,
+        // on expiry or a usage 401, never just for a workspace permission error.
+        if (auth.expiresAtEpoch > 0 && auth.expiresAtEpoch <= nowEpoch) {
+            attemptedRefresh.insert(key);
+            QString refreshErr;
+            bool requiresSignIn = false;
+            if (!refreshCodexToken(networkManager, auth, refreshErr, requiresSignIn)) {
+                store.set_profile_sync_status(key, requiresSignIn ? QStringLiteral("sign_in_required")
+                                                                 : QStringLiteral("sync_error"), 0, refreshErr);
+                outUpdated = true;
+                continue;
+            }
         }
 
         authByProfile.insert(key, auth);
@@ -1340,13 +1360,14 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                                       snap.providerAccountId, 8000, usageStatus, usageBody, usageErr);
             };
             bool fetched = fetchUsage();
-            if (!fetched && (usageStatus == 401 || usageStatus == 403)) {
+            if (!fetched && usageStatus == 401 && !attemptedRefresh.contains(profileKey)) {
                 QString refreshErr;
                 bool requiresSignIn = false;
                 if (refreshCodexToken(networkManager, *authIt, refreshErr, requiresSignIn)) {
                     fetched = fetchUsage();
-                } else if (requiresSignIn) {
-                    store.set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, refreshErr);
+                } else {
+                    store.set_profile_sync_status(snap.accountEmail, requiresSignIn ? QStringLiteral("sign_in_required")
+                                                                                   : QStringLiteral("sync_error"), 0, refreshErr);
                     outUpdated = true;
                     continue;
                 }
@@ -1399,6 +1420,10 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             }
         }
 
+        if (authIt == authByProfile.end() && (attemptedRefresh.contains(profileKey) ||
+            snap.syncState == QStringLiteral("sign_in_required"))) {
+            continue;
+        }
         const auto rolloutIt = rolloutByAccount.constFind(profileKey);
         // A resumed session may contain usage from a different member than its creator.
         if (!teamQuota && rolloutIt != rolloutByAccount.constEnd() && rolloutIt->valid) {

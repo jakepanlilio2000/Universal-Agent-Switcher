@@ -89,6 +89,11 @@ struct ProfileSnapshot {
         return provider.trimmed().compare(QStringLiteral("codex"), Qt::CaseInsensitive) == 0;
     }
 
+    bool needsCodexSignIn() const
+    {
+        return isCodex() && (syncState == QStringLiteral("sign_in_required") || agUserDir.trimmed().isEmpty());
+    }
+
     QString visibleEmail() const
     {
         const QString trimmed = displayEmail.trimmed();

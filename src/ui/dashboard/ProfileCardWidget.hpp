@@ -88,7 +88,7 @@ private:
     QString m_providerAccountId;
     QString m_accountStructure;
     QString m_workspaceName;
-    QString m_agUserDir;
+    bool m_needsCodexSignIn{false};
     bool m_isLive{false};
     QString m_themeId{QStringLiteral("black_chroma")};
     double m_chromaPhase{0.0};

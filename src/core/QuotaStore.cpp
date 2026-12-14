@@ -573,7 +573,7 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
             hasQuotas = true;
             double fraction = row.fraction;
             const QDateTime resetDateTime = QDateTime::fromString(row.resetIso, Qt::ISODate);
-            if (resetDateTime.isValid() && resetDateTime.toUTC() <= nowUtc) {
+            if (!snapshot.isCodex() && resetDateTime.isValid() && resetDateTime.toUTC() <= nowUtc) {
                 fraction = 1.0;
             }
 

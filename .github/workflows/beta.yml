@@ -224,7 +224,8 @@ jobs:
               & "$installedDir/gemini-pool.exe" --status
               if ($beta.isStable) {
                 foreach ($upgradeTag in $beta.upgradeTags) {
-                  & $installerSmoke -MsiPath $msiPath -Version $beta.msiVersion -PreviousTag $upgradeTag
+                  $previousMsi = Join-Path $archives "Universal-Agent-Switcher-$($upgradeTag.Substring(1))-windows-x64.msi"
+                  & $installerSmoke -MsiPath $msiPath -Version $beta.msiVersion -PreviousTag $upgradeTag -PreviousMsiPath $previousMsi
                 }
               }
             } else {

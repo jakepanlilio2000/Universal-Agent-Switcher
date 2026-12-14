@@ -60,7 +60,7 @@ struct CodexAuthSnapshot {
     QString planType;
     QString defaultOrgTitle;
     int64_t expiresAtEpoch{0};
-    int64_t lastRefreshEpoch{0};
+    int64_t lastRefreshMs{0};
     bool isActiveHome{false};
     bool valid{false};
 };

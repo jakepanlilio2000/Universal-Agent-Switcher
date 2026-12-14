@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)] [string] $MsiPath,
     [Parameter(Mandatory)] [string] $Version,
-    [Parameter(Mandatory)] [string] $PreviousTag
+    [Parameter(Mandatory)] [string] $PreviousTag,
+    [string] $PreviousMsiPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,8 +38,11 @@ if (!(Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $shortcut) -o
 }
 Invoke-Msi /x $MsiPath
 
-$previousMsi = Join-Path $env:RUNNER_TEMP "previous-release-$PreviousTag.msi"
-gh release download $PreviousTag --repo $env:GITHUB_REPOSITORY --pattern '*-windows-x64.msi' --output $previousMsi
+$previousMsi = $PreviousMsiPath
+if (!$previousMsi -or !(Test-Path -LiteralPath $previousMsi -PathType Leaf)) {
+    $previousMsi = Join-Path $env:RUNNER_TEMP "previous-release-$PreviousTag.msi"
+    gh release download $PreviousTag --repo $env:GITHUB_REPOSITORY --pattern '*-windows-x64.msi' --output $previousMsi --clobber
+}
 Invoke-Msi /i $previousMsi
 if (@(Get-InstalledVersions).Count -ne 1 -or !(Test-Path -LiteralPath $appPath)) {
     throw 'Could not install the previous release for the upgrade smoke test.'

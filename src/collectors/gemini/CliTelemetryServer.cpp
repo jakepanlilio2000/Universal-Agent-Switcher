@@ -170,9 +170,13 @@ std::vector<OtlpTelemetryEvent> OtlpTelemetryParser::parseLogsPayload(const QByt
                         event != QStringLiteral("gemini_cli.api_error") && event != QStringLiteral("api_error") && !hitWall) {
                         continue;
                     }
+                    const auto timestamp = recObj.value(QStringLiteral("timeUnixNano"));
+                    const auto nanos = timestamp.isString() ? timestamp.toString().toLongLong() : timestamp.toInteger();
+                    const auto epoch = nanos / 1000000000;
                     events.push_back({email, home, model,
                         extractAttributeInt(logAttrs, QStringLiteral("input_token_count")),
-                        extractAttributeInt(logAttrs, QStringLiteral("output_token_count")), hitWall, nowEpoch});
+                        extractAttributeInt(logAttrs, QStringLiteral("output_token_count")), hitWall,
+                        epoch > 0 && epoch <= nowEpoch ? epoch : nowEpoch});
                 }
             }
         }

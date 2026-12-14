@@ -142,7 +142,9 @@ ProfileCardWidget::ProfileCardWidget(QWidget *parent)
     ));
     connect(m_actionBtn, &QPushButton::clicked, this, [this]() {
         const bool isCodex = (m_provider == QStringLiteral("codex"));
-        if (isCodex && m_isLive && m_liveSurface.isEmpty()) {
+        if (m_needsCodexSignIn) {
+            emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_signin"));
+        } else if (isCodex && m_isLive && m_liveSurface.isEmpty()) {
             emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_cli"));
         } else if (m_isLive) {
             QString targetSurface = m_liveSurface;
@@ -155,11 +157,7 @@ ProfileCardWidget::ProfileCardWidget(QWidget *parent)
             }
             emit focusLiveProfileRequested(m_accountEmail, targetSurface);
         } else if (isCodex) {
-            if (m_agUserDir.trimmed().isEmpty()) {
-                emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_signin"));
-            } else {
-                emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_default"));
-            }
+            emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_default"));
         } else {
             emit switchProfileRequested(m_accountEmail, m_preferredSurface);
         }
@@ -467,7 +465,14 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
     }
 
     if (m_badgeStatus) {
-        if (m_agHasData && m_worstGeminiFraction <= 0.0) {
+        if (m_needsCodexSignIn || (!m_agHasData && m_syncState == QStringLiteral("sign_in_required"))) {
+            m_badgeStatus->setText(QStringLiteral("SIGN IN"));
+            m_badgeStatus->setStyleSheet(
+                mono
+                    ? QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #18181B; color: #A1A1AA; border: 1px solid #52525B;")
+                    : QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #78350F; color: #FEF3C7;")
+            );
+        } else if (m_agHasData && m_worstGeminiFraction <= 0.0) {
             m_badgeStatus->setText(QStringLiteral("COOLDOWN"));
             m_badgeStatus->setStyleSheet(
                 mono
@@ -480,13 +485,6 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
                 mono
                     ? QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #1C1C20; color: #E4E4E7; border: 1px solid #71717A;")
                     : QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #92400E; color: #FEF3C7;")
-            );
-        } else if (!m_agHasData && m_syncState == QStringLiteral("sign_in_required")) {
-            m_badgeStatus->setText(QStringLiteral("SIGN IN"));
-            m_badgeStatus->setStyleSheet(
-                mono
-                    ? QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #18181B; color: #A1A1AA; border: 1px solid #52525B;")
-                    : QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 5px; border-radius: 7px; background-color: #78350F; color: #FEF3C7;")
             );
         } else if (!m_agHasData &&
                    (m_syncState == QStringLiteral("no_data") ||
@@ -606,6 +604,7 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
     Q_UNUSED(nextResetEpoch);
 
     const bool isCodex = snapshot.isCodex();
+    m_needsCodexSignIn = snapshot.needsCodexSignIn();
     m_provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
     m_displayEmail = snapshot.visibleEmail();
     m_providerAccountId = snapshot.providerAccountId;
@@ -677,16 +676,16 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 
     if (m_actionBtn && m_surfaceMenuBtn) {
         if (isCodex) {
-            if (m_isLive && m_liveSurface.isEmpty()) {
+            if (m_needsCodexSignIn) {
+                m_actionBtn->setText(QStringLiteral("Sign In"));
+                m_actionBtn->setToolTip(QStringLiteral("Sign in with the same ChatGPT account and workspace to reconnect this profile"));
+            } else if (m_isLive && m_liveSurface.isEmpty()) {
                 m_actionBtn->setText(QStringLiteral("Open Codex CLI"));
                 m_actionBtn->setToolTip(QStringLiteral("Open a new Codex terminal with this account"));
             } else if (m_isLive) {
                 const CodexSurface surf = IdeLauncher::codexSurfaceFromSetting(m_liveSurface, CodexSurface::DesktopApp);
                 m_actionBtn->setText(QStringLiteral("Focus %1").arg(IdeLauncher::codexSurfaceShortName(surf)));
                 m_actionBtn->setToolTip(QStringLiteral("Bring %1 to the front").arg(IdeLauncher::codexSurfaceDisplayName(surf)));
-            } else if (snapshot.agUserDir.trimmed().isEmpty()) {
-                m_actionBtn->setText(QStringLiteral("Sign In"));
-                m_actionBtn->setToolTip(QStringLiteral("Sign in with this workspace or personal account in your browser"));
             } else {
                 m_actionBtn->setText(QStringLiteral("Switch account"));
                 m_actionBtn->setToolTip(QStringLiteral("Use this account for new Codex sessions"));
@@ -734,8 +733,7 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
     setToolTip(fullTooltip);
 
     m_accountEmail = snapshot.accountEmail;
-    m_agUserDir = snapshot.agUserDir;
-    m_syncState = snapshot.syncState;
+    m_syncState = m_needsCodexSignIn ? QStringLiteral("sign_in_required") : snapshot.syncState;
     m_syncError = snapshot.syncError;
     m_lastSyncedEpoch = snapshot.lastSyncedEpoch;
     m_agHasData = snapshot.agHasData;
@@ -776,10 +774,12 @@ void ProfileCardWidget::updateCountdown()
     updateWindowMeter(m_geminiFiveHourUi, m_geminiFiveHour, nowSec);
     updateWindowMeter(m_geminiWeeklyUi, m_geminiWeekly, nowSec);
 
-    if (m_isLive || (m_provider != QStringLiteral("codex") && m_syncState == QStringLiteral("active"))) {
+    const bool isCodex = m_provider == QStringLiteral("codex");
+    if ((m_isLive && !m_needsCodexSignIn) ||
+        (!isCodex && m_syncState == QStringLiteral("active"))) {
         QString label;
         QString tooltip;
-        if (m_provider == QStringLiteral("codex")) {
+        if (isCodex) {
             if (m_liveSurfaces.size() >= 2) {
                 label = QStringLiteral("Active \u00B7 App & CLI");
                 tooltip = QStringLiteral("Active in ChatGPT Codex App and Codex CLI");
@@ -911,7 +911,7 @@ void ProfileCardWidget::showSwitchSurfaceMenu()
             CodexSurface::Cli,
             CodexSurface::VsCode
         };
-        if (!m_agUserDir.trimmed().isEmpty()) {
+        if (!m_needsCodexSignIn) {
             for (const CodexSurface surf : allCodexSurfaces) {
                 const QString key = IdeLauncher::codexSurfaceToSetting(surf);
                 auto *act = menu->addAction((m_isLive ? QStringLiteral("Open %1") : QStringLiteral("Switch and open %1"))

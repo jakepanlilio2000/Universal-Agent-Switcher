@@ -1,7 +1,6 @@
 #include "ui/dashboard/TrayMonitorWindow.hpp"
 #include "collectors/codex/CodexResetClient.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
-#include "core/AutostartManager.hpp"
 #include "core/DefaultPaths.hpp"
 #include "core/IdeLauncher.hpp"
 #include "ui/accounts/ClaudeAccountsWidget.hpp"
@@ -135,10 +134,6 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
                                QStringLiteral("warning"), 7000);
         }
         m_refreshTimer.start(2000);
-    }
-
-    if (enableBackgroundCollectors) {
-        AutostartManager::sync_executable_path();
     }
 
     QString pinnedVal;
@@ -870,9 +865,8 @@ void TrayMonitorWindow::reloadQuotas()
             worstGeminiFraction = snap.lowestRemainingFraction;
         }
 
-        const bool syncBlocked = !snap.agHasData &&
-                                 (snap.syncState == QStringLiteral("sign_in_required") ||
-                                  snap.syncState == QStringLiteral("sync_error"));
+        const bool syncBlocked = snap.needsCodexSignIn() || (!snap.agHasData &&
+            (snap.syncState == QStringLiteral("sign_in_required") || snap.syncState == QStringLiteral("sync_error")));
         const bool isAvailable = (!snap.agHasData || worstGeminiFraction > 0.0) && !syncBlocked;
         if (isAvailable) {
             readyCount++;
@@ -893,9 +887,8 @@ void TrayMonitorWindow::reloadQuotas()
         if (!snap.geminiFiveHour.hasData && !snap.geminiWeekly.hasData && snap.agHasData) {
             worstVisibleFraction = snap.lowestRemainingFraction;
         }
-        const bool syncBlocked = !snap.agHasData &&
-                                 (snap.syncState == QStringLiteral("sign_in_required") ||
-                                  snap.syncState == QStringLiteral("sync_error"));
+        const bool syncBlocked = snap.needsCodexSignIn() || (!snap.agHasData &&
+            (snap.syncState == QStringLiteral("sign_in_required") || snap.syncState == QStringLiteral("sync_error")));
         if ((!snap.agHasData || worstVisibleFraction > 0.0) && !syncBlocked) {
             visibleReadyCount++;
         }
@@ -2086,12 +2079,13 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
             return;
         }
         if (surfaceStr.trimmed().compare(QStringLiteral("codex_signin"), Qt::CaseInsensitive) == 0 ||
-            targetSnap->agUserDir.trimmed().isEmpty()) {
-            startSignInCodexAccount(displayLabel);
+            targetSnap->needsCodexSignIn()) {
+            if (manual) {
+                startSignInCodexAccount(displayLabel);
+            }
             return;
         }
 
-        m_lastCodexSwitchAttempt = QDateTime::currentSecsSinceEpoch();
         const auto surface = IdeLauncher::codexSurfaceFromSetting(surfaceStr);
         if (manual && m_quotaPreferences.restartCodexDesktop && surface == CodexSurface::DesktopApp && !m_codexLogin) {
             struct Outcome {
@@ -2251,7 +2245,8 @@ void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
 
     const auto best = IdeLauncher::selectBestIdeProfile(snapshots, currentLiveEmail, targetProvider);
     if (!best.has_value()) {
-        showActivityBanner(QStringLiteral("All profiles are currently on cooldown."), QStringLiteral("warning"), 4000);
+        showActivityBanner(codex ? QStringLiteral("No signed-in Codex account has quota available.")
+                                 : QStringLiteral("All profiles are currently on cooldown."), QStringLiteral("warning"), 4000);
         return;
     }
 
@@ -2260,6 +2255,7 @@ void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
 
 void TrayMonitorWindow::finishCodexSwitch(const QString &label, const QString &surface, bool restartDesktop)
 {
+    m_lastCodexSwitch.start();
     const bool setDefault = surface.isEmpty() || surface == QStringLiteral("codex_default");
     if (setDefault && !restartDesktop) {
         showActivityBanner(QStringLiteral("%1 is the default Codex account. Restart any open Codex sessions to apply it.")
@@ -2290,8 +2286,7 @@ void TrayMonitorWindow::maybeSwitchCodex()
     if (!m_quotaPreferences.autoSwitchCodex || m_codexLogin || m_codexSwitchThread) {
         return;
     }
-    const auto nowEpoch = QDateTime::currentSecsSinceEpoch();
-    if (nowEpoch - m_lastCodexSwitchAttempt < m_quotaPreferences.refreshSeconds) {
+    if (m_lastCodexSwitch.isValid() && m_lastCodexSwitch.elapsed() < m_quotaPreferences.refreshSeconds * 1000) {
         return;
     }
     const auto active = CodexUsageClient::readActiveAuth();
