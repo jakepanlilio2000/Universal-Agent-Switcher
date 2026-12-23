@@ -33,6 +33,7 @@
 #include <QCursor>
 #include <QProcess>
 #include <QScrollArea>
+#include <QInputDialog>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QStringList>
@@ -49,6 +50,7 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
                                      bool enableBackgroundCollectors)
     : QWidget(parent, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool)
     , m_store(std::move(store))
+    , m_antigravity(*m_store)
     , m_quotaPreferences(QuotaPreferences::load(*m_store))
 {
     setWindowTitle(appTitle);
@@ -59,8 +61,34 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
     setupPopupWindow();
     setupTray();
 
-    connect(m_poller.get(), &AntigravityPoller::quotas_updated, this, [this]() {
+    connect(&m_antigravity, &AntigravitySwitcher::saved, this, [this](const QString &email) {
+        const auto message = QStringLiteral("Saved the Antigravity sign-in for %1 on this PC.").arg(email);
+        if (m_settingsDialog && m_settingsDialog->isVisible()) {
+            m_settingsDialog->syncAccountRows();
+            QMessageBox::information(m_settingsDialog, QStringLiteral("Antigravity"), message);
+        }
         reloadQuotas();
+        showActivityBanner(message, QStringLiteral("success"), 8000);
+    });
+    connect(&m_antigravity, &AntigravitySwitcher::failed, this, [this](const QString &message) {
+        if (m_settingsDialog && m_settingsDialog->isVisible()) {
+            QMessageBox::warning(m_settingsDialog, QStringLiteral("Antigravity"), message);
+        }
+        showActivityBanner(message, QStringLiteral("warning"), 10000);
+    });
+    connect(&m_antigravity, &AntigravitySwitcher::switched, this, [this](const QString &email, AntigravitySurface surface) {
+        m_pendingSwitchEmail = m_pendingSwitchLabel = email;
+        m_pendingSwitchSurface = IdeLauncher::surfaceToSetting(surface);
+        m_pendingSwitchDeadlineEpoch = QDateTime::currentSecsSinceEpoch() + 120;
+        const auto result = IdeLauncher::openOrFocusSurface(surface);
+        const bool opened = result.action != SwitchAction::Failed;
+        showActivityBanner(opened ? QStringLiteral("Selected %1. Checking the live Antigravity account…").arg(email)
+                                  : QStringLiteral("Selected %1. Open %2 to use it.").arg(email, IdeLauncher::surfaceDisplayName(surface)),
+                           QStringLiteral("info"), 9000);
+    });
+
+    connect(m_poller.get(), &AntigravityPoller::quotas_updated, this, &TrayMonitorWindow::reloadQuotas);
+    connect(m_poller.get(), &AntigravityPoller::codex_quotas_updated, this, [this]() {
         if (m_codexReset && m_quotaPreferences.autoResetCodex && !m_codexLogin
             && !m_codexSwitchThread && m_codexReset->check()) {
             return;
@@ -73,6 +101,14 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
             m_refreshBtn->setEnabled(true);
         }
         reloadQuotas();
+#ifdef Q_OS_WIN
+        if (m_pendingSwitchEmail.isEmpty() && (!m_settingsDialog || !m_settingsDialog->isVisible()) &&
+            !QApplication::activeModalWidget() &&
+            m_antigravity.maybeAutoSwitch(m_poller->liveSessions(), m_quotaPreferences)) {
+            showActivityBanner(QStringLiteral("Antigravity quota reached the limit. Switching saved accounts…"),
+                               QStringLiteral("info"), 15000);
+        }
+#endif
     });
     connect(m_poller.get(), &AntigravityPoller::profile_auto_added, this, [this](const QString &email) {
         QString display = email;
@@ -125,6 +161,7 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
             }
         });
         m_resetTracker = std::make_unique<ResetTracker>();
+        connect(&m_resetAgeTimer, &QTimer::timeout, this, &TrayMonitorWindow::updateResetTrackers);
         connect(m_resetTracker.get(), &ResetTracker::updated, this, &TrayMonitorWindow::updateResetTrackers);
         connect(m_resetTracker.get(), &ResetTracker::antigravityResetAnnounced,
                 m_poller.get(), &AntigravityPoller::poll_antigravity_now);
@@ -667,10 +704,19 @@ void TrayMonitorWindow::updateResetTrackers()
                   .arg(WidgetThemes::paletteForId(m_themeId).light ? QStringLiteral("#1D4ED8") : QStringLiteral("#93C5FD"),
                        source.website.toString(), source.website.host())
             : QStringLiteral("Custom API");
-        label->setText(QStringLiteral("<b>%1</b> · %2<br>%3")
-                           .arg(source.label, attribution, parts.join(QStringLiteral(" · "))));
+        const auto text = QStringLiteral("<b>%1</b> · %2<br>%3")
+                              .arg(source.label, attribution, parts.join(QStringLiteral(" · ")));
+        if (text != label->text()) {
+            label->setText(text);
+        }
     }
     m_resetPanel->setVisible(showPanel);
+    // Keep the age current without making extra requests to the announcement feeds.
+    if (!showPanel || !isVisible()) {
+        m_resetAgeTimer.stop();
+    } else if (!m_resetAgeTimer.isActive()) {
+        m_resetAgeTimer.start(1000);
+    }
     if (isVisible() && !m_isDragging) {
         position_near_tray();
     }
@@ -744,6 +790,10 @@ void TrayMonitorWindow::reloadQuotas()
                 4500
             );
         } else if (m_pendingSwitchDeadlineEpoch > 0 && nowSec > m_pendingSwitchDeadlineEpoch) {
+            if (m_pendingSwitchSurface != QStringLiteral("vscode")) {
+                showActivityBanner(QStringLiteral("Could not confirm the live Antigravity account. Check it in the client."),
+                                   QStringLiteral("warning"), 8000);
+            }
             m_pendingSwitchEmail.clear();
             m_pendingSwitchLabel.clear();
             m_pendingSwitchSurface.clear();
@@ -786,6 +836,7 @@ void TrayMonitorWindow::reloadQuotas()
             connect(card, &ProfileCardWidget::focusLiveProfileRequested, this, &TrayMonitorWindow::focusLiveProfile);
             connect(card, &ProfileCardWidget::switchProfileRequested, this, &TrayMonitorWindow::switchToProfile);
             connect(card, &ProfileCardWidget::copyEmailRequested, this, &TrayMonitorWindow::copyProfileEmail);
+            connect(card, &ProfileCardWidget::saveAntigravityRequested, this, &TrayMonitorWindow::saveAntigravitySignIn);
             connect(card, &ProfileCardWidget::removeProfileRequested, this, &TrayMonitorWindow::removeProfile);
             m_cardWidgets.push_back(card);
             m_cardsLayout->addWidget(card);
@@ -920,7 +971,7 @@ void TrayMonitorWindow::reloadQuotas()
         const QString weekTxt = summaryProfile->geminiWeekly.hasData
             ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(std::lround(summaryProfile->geminiWeekly.remainingFraction * 100.0)), 0, 100))
             : QStringLiteral("--");
-        m_collapsedSummaryText = QStringLiteral("%1 \u00B7 5h %2 \u00B7 Wk %3").arg(shortName, fiveTxt, weekTxt);
+        m_collapsedSummaryText = QStringLiteral("%1 \u00B7 5h %2 \u00B7 7d %3").arg(shortName, fiveTxt, weekTxt);
     } else {
         m_collapsedSummaryText = QStringLiteral("Pool \u00B7 %1/%2 Ready").arg(readyCount).arg(total);
     }
@@ -1730,6 +1781,10 @@ void TrayMonitorWindow::showSignInMenu()
     if (m_providerFilter != QStringLiteral("codex")) {
         auto *geminiAct = menu.addAction(QStringLiteral("Gemini · Sign in"));
         connect(geminiAct, &QAction::triggered, this, &TrayMonitorWindow::startSignInNewAccount);
+#ifdef Q_OS_WIN
+        menu.addAction(QStringLiteral("Gemini · Save current Antigravity sign-in…"), this,
+                       &TrayMonitorWindow::saveAntigravitySignIn)->setEnabled(!m_antigravity.busy());
+#endif
     }
     if (m_providerFilter != QStringLiteral("gemini")) {
         auto *codexAct = menu.addAction(QStringLiteral("Codex · Sign in with ChatGPT"));
@@ -1765,6 +1820,34 @@ void TrayMonitorWindow::showSignInMenu()
         return;
     }
     menu.exec(QCursor::pos());
+}
+
+void TrayMonitorWindow::saveAntigravitySignIn()
+{
+    if (m_antigravity.busy()) {
+        return;
+    }
+    QStringList addresses;
+    const bool sharedIde = IdeLauncher::antigravityIdeSharesSignIn(IdeLauncher::findAntigravityIdeExecutable());
+    const auto sessions = m_poller->liveSessions();
+    for (const auto &session : sessions) {
+        if (session.surfaceHostPids.value(QStringLiteral("app")) ||
+            (sharedIde && session.surfaceHostPids.value(QStringLiteral("ide")))) {
+            addresses.append(session.accountEmail);
+        }
+    }
+
+    QWidget *parent = m_settingsDialog && m_settingsDialog->isVisible() ? static_cast<QWidget *>(m_settingsDialog) : this;
+    QInputDialog dialog(parent);
+    dialog.setWindowTitle(QStringLiteral("Save current Antigravity sign-in"));
+    dialog.setLabelText(QStringLiteral("Confirm the email shown in Antigravity App or IDE 2.6+.\n"
+                                       "This saves or replaces its sign-in in Windows Credential Manager.\n"
+                                       "Switching later can restart both clients and updates an initialized agy CLI."));
+    dialog.setOkButtonText(QStringLiteral("Save"));
+    dialog.setTextValue(addresses.size() == 1 ? addresses.first() : QString());
+    if (dialog.exec() == QDialog::Accepted) {
+        m_antigravity.saveCurrent(dialog.textValue());
+    }
 }
 
 void TrayMonitorWindow::startSignInCodexAccount(const QString &hintLabel)
@@ -1881,7 +1964,11 @@ void TrayMonitorWindow::startSignInNewAccount()
     }
 
     showActivityBanner(
-        QStringLiteral("Sign in with another Google account in %1 \u2014 it will be added automatically.").arg(surfName),
+#ifdef Q_OS_WIN
+        QStringLiteral("Sign in to %1. For one-click switching, choose Save current Antigravity sign-in under Add account.").arg(surfName),
+#else
+        QStringLiteral("Sign in with another Google account in %1.").arg(surfName),
+#endif
         QStringLiteral("info"),
         90000
     );
@@ -1947,7 +2034,7 @@ void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, bool codex,
                 const int percent = std::clamp(static_cast<int>(std::lround(window.remainingFraction * 100.0)), 0, 100);
                 return window.hasData ? QStringLiteral("%1%").arg(percent) : QStringLiteral("\u2013");
             };
-            itemText += QStringLiteral("  \u00B7  5h %1  \u00B7  Weekly %2")
+            itemText += QStringLiteral("  \u00B7  5h %1  \u00B7  7d %2")
                             .arg(quotaText(snap.geminiFiveHour), quotaText(snap.geminiWeekly));
         } else if (snap.agHasData) {
             const int percent = std::clamp(static_cast<int>(std::lround(snap.lowestRemainingFraction * 100.0)), 0, 100);
@@ -2073,7 +2160,11 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
         displayLabel = QStringLiteral("profile");
     }
 
-    if (targetSnap && targetSnap->isCodex()) {
+    if (!targetSnap) {
+        showActivityBanner(QStringLiteral("This account is no longer available."), QStringLiteral("warning"), 5000);
+        return;
+    }
+    if (targetSnap->isCodex()) {
         if (m_codexSwitchThread) {
             showActivityBanner(QStringLiteral("A Codex account switch is in progress."), QStringLiteral("info"), 5000);
             return;
@@ -2087,7 +2178,8 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
         }
 
         const auto surface = IdeLauncher::codexSurfaceFromSetting(surfaceStr);
-        if (manual && m_quotaPreferences.restartCodexDesktop && surface == CodexSurface::DesktopApp && !m_codexLogin) {
+        const bool restart = manual ? m_quotaPreferences.restartCodexDesktop : m_quotaPreferences.restartOnAutoSwitch;
+        if (restart && surface == CodexSurface::DesktopApp && !m_codexLogin) {
             struct Outcome {
                 bool switched{false};
                 bool restart{false};
@@ -2096,7 +2188,7 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
             const auto outcome = std::make_shared<Outcome>();
             const auto folder = targetSnap->agUserDir;
             const auto profileKey = targetSnap->accountEmail;
-            const bool force = m_quotaPreferences.forceRestartCodexDesktop;
+            const bool force = manual && m_quotaPreferences.forceRestartCodexDesktop;
             auto *worker = QThread::create([outcome, folder, profileKey, force] {
                 outcome->switched = CodexUsageClient::switchActiveCodexProfile(
                     folder, profileKey, outcome->error, DefaultPaths::codexProfilesRootDir(), [outcome, force](QString &error) {
@@ -2144,6 +2236,10 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
         return;
     }
 
+    if (m_antigravity.busy()) {
+        showActivityBanner(QStringLiteral("An Antigravity account operation is in progress."), QStringLiteral("info"), 5000);
+        return;
+    }
     const auto liveSession = m_poller ? m_poller->liveSessionForEmail(accountEmail) : std::nullopt;
     if (liveSession.has_value()) {
         const QString prefKey = IdeLauncher::surfaceToSetting(m_preferredSurface);
@@ -2169,6 +2265,18 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
     if (m_store) {
         m_store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(targetSurface));
     }
+
+    m_pendingSwitchEmail.clear();
+#ifdef Q_OS_WIN
+    if (manual && targetSnap->hasAntigravitySignIn() &&
+        (targetSurface == AntigravitySurface::App ||
+         (targetSurface == AntigravitySurface::Ide &&
+          IdeLauncher::antigravityIdeSharesSignIn(IdeLauncher::findAntigravityIdeExecutable())))) {
+        showActivityBanner(QStringLiteral("Switching Antigravity to %1…").arg(displayLabel), QStringLiteral("info"), 15000);
+        m_antigravity.switchAccount(accountEmail, targetSurface);
+        return;
+    }
+#endif
 
     if (!accountEmail.isEmpty()) {
         if (auto *clipboard = QGuiApplication::clipboard()) {
@@ -2336,7 +2444,10 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
         aid = existing->providerAccountId;
     }
 
-    if ((isCodex && !m_store->dismiss_codex_account(accountEmail, aid)) || !m_store->delete_profile(accountEmail)) {
+    const bool removed = isCodex
+        ? m_store->dismiss_codex_account(accountEmail, aid) && m_store->delete_profile(accountEmail)
+        : !m_antigravity.busy() && AntigravitySwitcher::removeProfile(*m_store, accountEmail);
+    if (!removed) {
         showActivityBanner(QStringLiteral("Could not remove this account."), QStringLiteral("error"), 5000);
         return;
     }
@@ -2404,6 +2515,7 @@ void TrayMonitorWindow::openSettings()
             }
             reloadQuotas();
         });
+        connect(m_settingsDialog, &ProfileSettingsDialog::saveAntigravityRequested, this, &TrayMonitorWindow::saveAntigravitySignIn);
         connect(m_settingsDialog, &ProfileSettingsDialog::signInNewAccountRequested, this, &TrayMonitorWindow::startSignInNewAccount);
         connect(m_settingsDialog, &ProfileSettingsDialog::codexSignInRequested, this, [this]() {
             startSignInCodexAccount();
@@ -2507,6 +2619,7 @@ void TrayMonitorWindow::changeEvent(QEvent *event)
 void TrayMonitorWindow::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    updateResetTrackers();
     m_isFocused = isActiveWindow();
     const ThemePalette &palette = WidgetThemes::paletteForId(m_themeId);
     if (palette.animatedBorder && !m_chromaTimer.isActive()) {
@@ -2517,6 +2630,7 @@ void TrayMonitorWindow::showEvent(QShowEvent *event)
 
 void TrayMonitorWindow::hideEvent(QHideEvent *event)
 {
+    m_resetAgeTimer.stop();
     m_chromaTimer.stop();
     m_isHovered = false;
     m_isFocused = false;

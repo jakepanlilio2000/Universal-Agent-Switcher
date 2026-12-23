@@ -101,7 +101,8 @@ public:
     static CodexAuthSnapshot readActiveAuth();
     static std::optional<ProfileSnapshot> selectAutoSwitchProfile(const std::vector<ProfileSnapshot> &snapshots,
                                                                   const QString &activeProfileKey,
-                                                                  const QuotaPreferences &preferences);
+                                                                  const QuotaPreferences &preferences,
+                                                                  const QString &profilesRoot = DefaultPaths::codexProfilesRootDir());
     static bool importAuthFile(QuotaStore &store, const QString &path, QString &outError,
                                const QString &profilesRoot = DefaultPaths::codexProfilesRootDir(), bool *busy = nullptr);
     static bool removeCachedProfileDir(const QString &profileKey,

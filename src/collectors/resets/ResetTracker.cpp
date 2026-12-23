@@ -111,7 +111,7 @@ QString formatAge(const QDateTime &reset, const QDateTime &now)
     }
     const auto seconds = reset.secsTo(now);
     if (seconds < 60) {
-        return QStringLiteral("Just now");
+        return (seconds == 1 ? QStringLiteral("%1 second ago") : QStringLiteral("%1 seconds ago")).arg(seconds);
     }
     if (seconds < secondsPerHour) {
         const auto minutes = seconds / 60;
@@ -121,20 +121,7 @@ QString formatAge(const QDateTime &reset, const QDateTime &now)
         const auto hours = seconds / secondsPerHour;
         return (hours == 1 ? QStringLiteral("%1 hour ago") : QStringLiteral("%1 hours ago")).arg(hours);
     }
-    const auto date = reset.toUTC().date();
-    const auto today = now.toUTC().date();
-    int months = (today.year() - date.year()) * 12 + today.month() - date.month();
-    if (reset.toUTC().addMonths(months) > now) {
-        --months;
-    }
-    if (months > 0) {
-        return (months == 1 ? QStringLiteral("%1 month ago") : QStringLiteral("%1 months ago")).arg(months);
-    }
     const auto days = seconds / secondsPerDay;
-    const auto weeks = days / 7;
-    if (weeks > 0) {
-        return (weeks == 1 ? QStringLiteral("%1 week ago") : QStringLiteral("%1 weeks ago")).arg(weeks);
-    }
     return (days == 1 ? QStringLiteral("%1 day ago") : QStringLiteral("%1 days ago")).arg(days);
 }
 }

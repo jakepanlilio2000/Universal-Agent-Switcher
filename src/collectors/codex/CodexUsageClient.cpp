@@ -1,6 +1,5 @@
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
-#include "core/IdeLauncher.hpp"
 #include "core/QuotaPreferences.hpp"
 
 #include <QDateTime>
@@ -111,7 +110,7 @@ CodexRateLimitWindow parseApiWindow(const QJsonObject &winObj, int64_t nowEpoch)
 CodexRateLimitWindow parseRolloutWindow(const QJsonObject &winObj, int64_t observedEpoch)
 {
     CodexRateLimitWindow win;
-    if (winObj.isEmpty() || !winObj.contains(QStringLiteral("used_percent"))) {
+    if (!winObj.value(QStringLiteral("used_percent")).isDouble()) {
         return win;
     }
     const double usedPct = std::clamp(winObj.value(QStringLiteral("used_percent")).toDouble(0.0), 0.0, 100.0);
@@ -125,6 +124,25 @@ CodexRateLimitWindow parseRolloutWindow(const QJsonObject &winObj, int64_t obser
     win.resetTimeIso = epochToIsoUtc(win.resetAtEpoch);
     win.hasData = true;
     return win;
+}
+
+void assignWindows(const CodexRateLimitWindow &primary, const CodexRateLimitWindow &secondary,
+                   CodexRateLimitWindow &hours, CodexRateLimitWindow &days)
+{
+    // Either source can put a 7-day limit first, especially for a single-window plan.
+    hours = {};
+    days = {};
+    for (const auto *window : {&primary, &secondary}) {
+        if (!window->hasData) {
+            continue;
+        }
+        const bool longWindow = window->limitWindowSeconds > 86400 ||
+                                (window == &secondary && window->limitWindowSeconds <= 0);
+        auto &slot = longWindow ? days : hours;
+        if (!slot.hasData || window->remainingFraction < slot.remainingFraction) {
+            slot = *window;
+        }
+    }
 }
 
 bool writeBytesAtomically(const QString &filePath, const QByteArray &bytes)
@@ -570,25 +588,8 @@ CodexUsageReport CodexParser::parseUsageJson(const QByteArray &bytes, int64_t no
         const CodexRateLimitWindow p = parseApiWindow(rateLimit.value(QStringLiteral("primary_window")).toObject(), effectiveNow);
         const CodexRateLimitWindow s = parseApiWindow(rateLimit.value(QStringLiteral("secondary_window")).toObject(), effectiveNow);
 
-        auto assignWindow = [&](const CodexRateLimitWindow &w, bool defaultPrimary) {
-            if (!w.hasData) {
-                return;
-            }
-            const bool isWeekly = (w.limitWindowSeconds > 86400) || (!defaultPrimary && w.limitWindowSeconds <= 0);
-            if (isWeekly) {
-                if (!report.secondary.hasData || w.remainingFraction < report.secondary.remainingFraction) {
-                    report.secondary = w;
-                }
-            } else {
-                if (!report.primary.hasData || w.remainingFraction < report.primary.remainingFraction) {
-                    report.primary = w;
-                }
-            }
-        };
-
-        assignWindow(p, true);
-        assignWindow(s, false);
-        report.valid = report.primary.hasData || report.secondary.hasData || !report.planType.isEmpty();
+        assignWindows(p, s, report.primary, report.secondary);
+        report.valid = report.primary.hasData || report.secondary.hasData;
     }
 
     return report;
@@ -642,13 +643,8 @@ CodexSessionRateLimitSnapshot CodexParser::parseRolloutContent(const QByteArray 
             const int64_t eventEpoch = tsEpoch > 0 ? tsEpoch : fileMtimeEpoch;
             const CodexRateLimitWindow p = parseRolloutWindow(rl.value(QStringLiteral("primary")).toObject(), eventEpoch);
             const CodexRateLimitWindow s = parseRolloutWindow(rl.value(QStringLiteral("secondary")).toObject(), eventEpoch);
-            if (p.hasData || s.hasData) {
-                if (p.hasData) {
-                    snap.primary = p;
-                }
-                if (s.hasData) {
-                    snap.secondary = s;
-                }
+            if ((p.hasData || s.hasData) && (!snap.valid || eventEpoch >= snap.observedEpoch)) {
+                assignWindows(p, s, snap.primary, snap.secondary);
                 snap.observedEpoch = eventEpoch;
                 snap.valid = true;
             }
@@ -791,54 +787,64 @@ CodexAuthSnapshot CodexUsageClient::readActiveAuth()
 
 std::optional<ProfileSnapshot> CodexUsageClient::selectAutoSwitchProfile(const std::vector<ProfileSnapshot> &snapshots,
                                                                          const QString &activeProfileKey,
-                                                                         const QuotaPreferences &preferences)
+                                                                         const QuotaPreferences &preferences,
+                                                                         const QString &profilesRoot)
 {
+    if (!preferences.autoSwitchCodex || activeProfileKey.isEmpty()) {
+        return std::nullopt;
+    }
     const auto current = std::find_if(snapshots.begin(), snapshots.end(), [&](const ProfileSnapshot &profile) {
         return profile.isCodex() && profile.accountEmail.compare(activeProfileKey, Qt::CaseInsensitive) == 0;
     });
-    if (current == snapshots.end()) {
-        return std::nullopt;
-    }
-    const auto now = QDateTime::currentDateTimeUtc();
-    const auto nowEpoch = now.toSecsSinceEpoch();
-    const auto remaining = [&](const ProfileSnapshot &profile, bool requireFreshWindows) -> std::optional<double> {
-        if (profile.syncState == QStringLiteral("sign_in_required") || profile.syncState == QStringLiteral("sync_error")) {
-            return std::nullopt;
-        }
-        std::optional<double> fraction;
-        for (const auto *window : {&profile.primaryFiveHour(), &profile.primaryWeekly()}) {
-            if (!window->hasData) {
-                continue;
-            }
-            const auto reset = QDateTime::fromString(window->resetTimeIso, Qt::ISODate);
-            if ((reset.isValid() && reset <= now) || window->polledAtEpoch <= 0 || window->polledAtEpoch > nowEpoch ||
-                nowEpoch - window->polledAtEpoch > 2 * preferences.refreshSeconds ||
-                !std::isfinite(window->remainingFraction) ||
-                window->remainingFraction < 0.0 || window->remainingFraction > 1.0) {
-                if (requireFreshWindows) {
-                    return std::nullopt;
-                }
-                continue;
-            }
-            fraction = std::min(fraction.value_or(1.0), window->remainingFraction);
-        }
-        return fraction;
+    const auto syncFailed = [](const ProfileSnapshot &profile) {
+        return profile.syncState == QStringLiteral("sign_in_required") || profile.syncState == QStringLiteral("sync_error");
     };
-    // A fresh low window is enough to leave, but every known window must be fresh to switch in.
-    const auto currentRemaining = remaining(*current, false);
-    if (!currentRemaining || std::lround(*currentRemaining * 100.0) > preferences.switchPercent) {
+    if (current == snapshots.end() || syncFailed(*current)) {
         return std::nullopt;
     }
-    const QString profilesRoot = DefaultPaths::codexProfilesRootDir();
-    std::vector<ProfileSnapshot> candidates;
+
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto epoch = now.toSecsSinceEpoch();
+    const auto fresh = [&](const QuotaWindowSnapshot &window) {
+        if (!window.hasData || window.polledAtEpoch <= 0 || window.polledAtEpoch > epoch ||
+            epoch - window.polledAtEpoch > 2 * preferences.refreshSeconds ||
+            !std::isfinite(window.remainingFraction) || window.remainingFraction < 0 || window.remainingFraction > 1) {
+            return false;
+        }
+        return window.resetTimeIso.isEmpty() || QDateTime::fromString(window.resetTimeIso, Qt::ISODate) > now;
+    };
+
+    const auto threshold = preferences.switchPercent / 100.0;
+    const auto &hours = current->primaryFiveHour();
+    const auto &days = current->primaryWeekly();
+    const bool lowHours = fresh(hours) && hours.remainingFraction <= threshold;
+    const bool spentDays = fresh(days) && days.remainingFraction == 0;
+    if (!lowHours && !spentDays) {
+        return std::nullopt;
+    }
+
+    // A small positive 7-day balance can still accompany a full 5-hour window.
+    const auto dayScore = [](const QuotaWindowSnapshot &window) {
+        return window.hasData ? window.remainingFraction : 0.0;
+    };
+    const ProfileSnapshot *best = nullptr;
     for (const auto &profile : snapshots) {
-        if (profile.isCodex() && profile.accountEmail != current->accountEmail && !profile.agUserDir.isEmpty() &&
-            !profile.providerAccountId.isEmpty() && remaining(profile, true).value_or(0.0) > *currentRemaining &&
-            !readSavedLogin(profile.agUserDir, profile.accountEmail, profilesRoot).isEmpty()) {
-            candidates.push_back(profile);
+        const auto &shortWindow = profile.primaryFiveHour();
+        const auto &longWindow = profile.primaryWeekly();
+        if (!profile.isCodex() || profile.accountEmail.compare(activeProfileKey, Qt::CaseInsensitive) == 0 ||
+            profile.needsCodexSignIn() || syncFailed(profile) || profile.providerAccountId.isEmpty() ||
+            !fresh(shortWindow) || shortWindow.remainingFraction <= threshold ||
+            (longWindow.hasData && (!fresh(longWindow) || longWindow.remainingFraction <= 0)) ||
+            readSavedLogin(profile.agUserDir, profile.accountEmail, profilesRoot).isEmpty()) {
+            continue;
+        }
+        if (!best || shortWindow.remainingFraction > best->primaryFiveHour().remainingFraction ||
+            (shortWindow.remainingFraction == best->primaryFiveHour().remainingFraction &&
+             dayScore(longWindow) > dayScore(best->primaryWeekly()))) {
+            best = &profile;
         }
     }
-    return IdeLauncher::selectBestIdeProfile(candidates, QString(), QStringLiteral("codex"));
+    return best ? std::make_optional(*best) : std::nullopt;
 }
 
 static bool mirrorActiveAuthToProfiles(const QuotaStore *store, const QString &profilesRoot)
@@ -1374,7 +1380,7 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
             }
 
             if (fetched) {
-                const auto report = CodexParser::parseUsageJson(usageBody, nowEpoch);
+                const auto report = CodexParser::parseUsageJson(usageBody);
                 teamQuota |= isCodexTeamPlan(report.planType);
                 const bool workspaceMatches = report.accountId.isEmpty()
                     ? !teamQuota : report.accountId.compare(snap.providerAccountId, Qt::CaseInsensitive) == 0;
@@ -1387,23 +1393,21 @@ bool CodexUsageClient::syncProfilesAndUsage(QuotaStore &store,
                     const auto addWindow = [&](const CodexRateLimitWindow &window, const QString &duration) {
                         if (window.hasData) {
                             quotas.push_back({snap.accountEmail, QStringLiteral("codex"), duration, QStringLiteral("codex"),
-                                              window.remainingFraction, window.resetTimeIso, nowEpoch});
+                                              window.remainingFraction, window.resetTimeIso, report.observedEpoch});
                         }
                     };
                     addWindow(report.primary, QStringLiteral("5h"));
                     addWindow(report.secondary, QStringLiteral("weekly"));
-                    const bool missingCachedWindow = (!report.primary.hasData && snap.primaryFiveHour().hasData)
-                        || (!report.secondary.hasData && snap.primaryWeekly().hasData);
-                    if (teamQuota && missingCachedWindow) {
-                        store.clear_codex_quotas(snap.accountEmail);
-                    }
-                    if (!quotas.empty()) {
-                        store.replace_antigravity_quotas(snap.accountEmail, quotas);
+                    if (!store.replace_antigravity_quotas(snap.accountEmail, quotas)) {
+                        store.set_profile_sync_status(snap.accountEmail, QStringLiteral("sync_error"), 0,
+                                                      QStringLiteral("Could not save Codex quotas."));
+                        outUpdated = true;
+                        continue;
                     }
                     if (!report.planType.isEmpty()) {
                         store.set_profile_detected_tier(snap.accountEmail, report.planType);
                     }
-                    store.set_profile_sync_status(snap.accountEmail, liveState, nowEpoch, QString());
+                    store.set_profile_sync_status(snap.accountEmail, liveState, report.observedEpoch, QString());
                     outUpdated = true;
                     continue;
                 }

@@ -19,6 +19,7 @@ endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS
     Core
+    Concurrent
     Widgets
     Sql
     Network
@@ -61,6 +62,9 @@ endif()
 add_library(gemini_collectors STATIC
     src/collectors/gemini/AntigravityPoller.hpp
     src/collectors/gemini/AntigravityPoller.cpp
+    src/collectors/gemini/AntigravitySwitcher.hpp
+    src/collectors/gemini/AntigravitySwitcher.cpp
+    src/collectors/gemini/AntigravityBackend.cpp
     src/collectors/gemini/CliTelemetryServer.hpp
     src/collectors/gemini/CliTelemetryServer.cpp
     src/collectors/codex/CodexUsageClient.hpp
@@ -80,6 +84,7 @@ target_include_directories(gemini_collectors PUBLIC
 target_link_libraries(gemini_collectors PUBLIC
     gemini_core
     Qt6::Network
+    Qt6::Concurrent
 )
 
 if(WIN32)
@@ -88,6 +93,7 @@ if(WIN32)
         ws2_32
         crypt32
         bcrypt
+        advapi32
     )
 endif()
 
@@ -147,6 +153,15 @@ target_link_libraries(gemini-pool PRIVATE
     gemini_collectors
     Qt6::Network
 )
+
+option(BUILD_TESTING "Build the switcher regression tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    add_executable(switcher_tests tests/SwitcherTests.cpp)
+    target_link_libraries(switcher_tests PRIVATE gemini_collectors Qt6::Test)
+    add_test(NAME switcher_tests COMMAND switcher_tests)
+endif()
 
 if(UNIX AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
     include(GNUInstallDirs)

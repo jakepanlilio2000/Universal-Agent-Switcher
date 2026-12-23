@@ -25,6 +25,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 #ifdef Q_OS_WIN
@@ -369,6 +370,20 @@ bool hasDirectScalarQuotaFields(const QJsonObject &obj)
     return false;
 }
 
+bool parseQuotaFraction(const QJsonObject &object, const QString &key, double &fraction)
+{
+    const auto value = object.value(key);
+    if (!parseNumericValue(value, fraction) || !std::isfinite(fraction) || fraction < 0 || fraction > 100) {
+        return false;
+    }
+    // In a percent field, 1 means 1% remaining. In a fraction field it means 100%.
+    if (fraction > 1 || key.contains(QStringLiteral("percent"), Qt::CaseInsensitive) ||
+        value.toString().trimmed().endsWith(QLatin1Char('%'))) {
+        fraction /= 100.0;
+    }
+    return true;
+}
+
 void extractFractionAndResetDirect(const QJsonObject &quotaObj, double &outFraction, QString &outResetIso, bool &outHasQuotaFields)
 {
     outHasQuotaFields = hasDirectScalarQuotaFields(quotaObj);
@@ -413,10 +428,7 @@ void extractFractionAndResetDirect(const QJsonObject &quotaObj, double &outFract
             continue;
         }
         double val = 1.0;
-        if (parseNumericValue(quotaObj.value(key), val)) {
-            if (val > 1.0) {
-                val /= 100.0;
-            }
+        if (parseQuotaFraction(quotaObj, key, val)) {
             outFraction = val;
             foundFraction = true;
             break;
@@ -437,10 +449,7 @@ void extractFractionAndResetDirect(const QJsonObject &quotaObj, double &outFract
                 continue;
             }
             double usedVal = 0.0;
-            if (parseNumericValue(quotaObj.value(key), usedVal)) {
-                if (usedVal > 1.0) {
-                    usedVal /= 100.0;
-                }
+            if (parseQuotaFraction(quotaObj, key, usedVal)) {
                 outFraction = 1.0 - usedVal;
                 foundFraction = true;
                 break;
@@ -715,11 +724,8 @@ bool appendNestedEntriesFromContainer(const QJsonObject &container,
         if (container.contains(key)) {
             hasWeeklyScalar = true;
             double val = 1.0;
-            if (parseNumericValue(container.value(key), val)) {
-                if (val > 1.0) {
-                    val /= 100.0;
-                }
-                weeklyFraction = std::clamp(val, 0.0, 1.0);
+            if (parseQuotaFraction(container, key, val)) {
+                weeklyFraction = val;
                 foundWeeklyFraction = true;
                 break;
             }
@@ -1843,7 +1849,11 @@ void AntigravityPollerWorker::start()
     if (!m_backgroundPollTimer) {
         m_backgroundPollTimer = new QTimer(this);
         m_backgroundPollTimer->setTimerType(Qt::PreciseTimer);
-        connect(m_backgroundPollTimer, &QTimer::timeout, this, &AntigravityPollerWorker::performBackgroundPoll);
+        connect(m_backgroundPollTimer, &QTimer::timeout, this, [this] {
+            // A delayed previous poll must not cause the next scheduled refresh to be skipped.
+            m_forceCodexPollNow = true;
+            performBackgroundPoll();
+        });
     }
     if (!m_remoteSshPollTimer) {
         m_remoteSshPollTimer = new QTimer(this);
@@ -2472,6 +2482,14 @@ void AntigravityPollerWorker::performBackgroundPoll()
         }
 
         if (snap.agUserDir.isEmpty() && snap.geminiCliHome.isEmpty()) {
+            if (snap.hasAntigravitySignIn()) {
+                // The desktop manages this sign-in. Quotas arrive from its live session.
+                if (snap.syncState == QStringLiteral("sign_in_required")) {
+                    m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("idle"), 0, QString());
+                    emit quotas_updated();
+                }
+                continue;
+            }
             const QString msg = QStringLiteral("Configure folder or sign in");
             if (snap.syncState != QStringLiteral("sign_in_required") || snap.syncError != msg) {
                 m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, msg);
@@ -2539,6 +2557,7 @@ void AntigravityPollerWorker::performBackgroundPoll()
     }
     if (codexUpdated) {
         emit quotas_updated();
+        emit codex_quotas_updated();
     }
     m_backgroundPollInProgress = false;
     if (m_running && m_pendingBackgroundPoll) {
@@ -3464,6 +3483,18 @@ bool AntigravityPollerWorker::persistSidecarQuotas(const UserStatusParseResult &
             }
         }
     }
+    if (hostPid && (surface == QStringLiteral("app") || surface == QStringLiteral("ide"))) {
+        auto &reading = liveSessions[emailLower].desktopQuotas[surface];
+        for (const auto &quota : quotas) {
+            if (quota.poolGroup != QStringLiteral("gemini")) {
+                continue;
+            }
+            auto &window = quota.windowType == QStringLiteral("weekly") ? reading.sevenDay : reading.fiveHour;
+            if (!window.hasData || quota.remainingFraction < window.remainingFraction) {
+                window = {true, quota.remainingFraction, quota.resetTimeIso, nowEpoch};
+            }
+        }
+    }
     emit quotas_updated();
     return true;
 }
@@ -3710,6 +3741,7 @@ AntigravityPoller::AntigravityPoller(std::shared_ptr<QuotaStore> store, QObject 
     connect(this, &AntigravityPoller::poll_remote_ssh_now_requested, m_worker, &AntigravityPollerWorker::poll_remote_ssh_now);
     connect(this, &AntigravityPoller::register_pending_dir_requested, m_worker, &AntigravityPollerWorker::registerPendingProfileDir);
     connect(m_worker, &AntigravityPollerWorker::quotas_updated, this, &AntigravityPoller::quotas_updated);
+    connect(m_worker, &AntigravityPollerWorker::codex_quotas_updated, this, &AntigravityPoller::codex_quotas_updated);
     connect(m_worker, &AntigravityPollerWorker::profile_auto_added, this, &AntigravityPoller::profile_auto_added);
     connect(m_worker, &AntigravityPollerWorker::poll_completed, this, &AntigravityPoller::poll_completed);
     connect(m_worker, &AntigravityPollerWorker::remote_ssh_status_changed, this, &AntigravityPoller::remote_ssh_status_changed);

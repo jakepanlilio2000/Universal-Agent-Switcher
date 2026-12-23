@@ -67,20 +67,20 @@ QString TimezoneReset::formatCompactRemaining(int64_t totalSeconds)
     if (minutes > 0) {
         return QStringLiteral("%1m").arg(minutes);
     }
-    return QStringLiteral("<1m");
+    return QStringLiteral("%1s").arg(totalSeconds);
 }
 
 QString TimezoneReset::formatRelativeAge(int64_t ageSeconds)
 {
     const int64_t clamped = ageSeconds > 0 ? ageSeconds : 0;
-    if (clamped < 5) {
-        return QStringLiteral("just now");
-    }
     if (clamped < 60) {
         return QStringLiteral("%1s ago").arg(clamped);
     }
     if (clamped < 3600) {
         return QStringLiteral("%1m ago").arg(clamped / 60);
     }
-    return QStringLiteral("%1h ago").arg(clamped / 3600);
+    if (clamped < 86400) {
+        return QStringLiteral("%1h ago").arg(clamped / 3600);
+    }
+    return QStringLiteral("%1d ago").arg(clamped / 86400);
 }

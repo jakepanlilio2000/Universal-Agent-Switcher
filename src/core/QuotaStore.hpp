@@ -94,6 +94,11 @@ struct ProfileSnapshot {
         return isCodex() && (syncState == QStringLiteral("sign_in_required") || agUserDir.trimmed().isEmpty());
     }
 
+    bool hasAntigravitySignIn() const
+    {
+        return !isCodex() && providerAccountId.startsWith(QStringLiteral("antigravity:"));
+    }
+
     QString visibleEmail() const
     {
         const QString trimmed = displayEmail.trimmed();
@@ -172,6 +177,7 @@ public:
                           int64_t recordedAtEpoch);
 
     bool add_profile(const ProfileConfig &profile);
+    bool save_antigravity_signin(const QString &email, const QString &credentialKey, QString &previousKey);
 
     bool update_profile(const QString &originalEmail, const ProfileConfig &updated);
 

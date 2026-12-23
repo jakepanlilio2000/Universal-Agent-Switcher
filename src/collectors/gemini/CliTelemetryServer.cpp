@@ -320,7 +320,7 @@ QString ProfileSelector::formatStatusTable(const std::vector<ProfileSnapshot> &s
 
     stream << QStringLiteral("Gemini Account Pool Status\n");
     stream << QStringLiteral("-------------------------------------------------------------------------------------------------------------------\n");
-    stream << QStringLiteral("Account              Plan     Email                        Quota (5h/Wk)     Details             CLI Left      Status\n");
+    stream << QStringLiteral("Account              Plan     Email                        Quota (5h/7d)     Details             CLI Left      Status\n");
     stream << QStringLiteral("-------------------------------------------------------------------------------------------------------------------\n");
 
     for (const auto &snap : snapshots) {

@@ -3,6 +3,7 @@
 #include "ui/accounts/ClaudeAccountsWidget.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
+#include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "core/AutostartManager.hpp"
 #include "core/IdeLauncher.hpp"
 #include "core/QuotaPreferences.hpp"
@@ -183,25 +184,38 @@ void ProfileSettingsDialog::setupUi()
     quotaForm->addRow(QStringLiteral("Background refresh"), m_refreshSeconds);
     m_autoSwitchCodex = new QCheckBox(QStringLiteral("Automatically switch Codex accounts"));
     quotaForm->addRow(m_autoSwitchCodex);
-    m_switchPercent = new QSpinBox;
-    m_switchPercent->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    m_switchPercent->setRange(0, QuotaPreferences::maxSwitchPercent);
-    m_switchPercent->setSuffix(QStringLiteral("%"));
-    disableScrollWheelUnlessFocused(m_switchPercent, this);
-    connect(m_autoSwitchCodex, &QCheckBox::toggled, m_switchPercent, &QWidget::setEnabled);
-    quotaForm->addRow(QStringLiteral("Switch at or below this quota remaining"), m_switchPercent);
-    auto *quotaHint = new QLabel(QStringLiteral("A switch changes the account used by new Codex sessions."));
+    const auto thresholdBox = [this](QCheckBox *toggle) {
+        auto *box = new QSpinBox;
+        box->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        box->setRange(0, QuotaPreferences::maxSwitchPercent);
+        box->setSuffix(QStringLiteral("%"));
+        disableScrollWheelUnlessFocused(box, this);
+        connect(toggle, &QCheckBox::toggled, box, &QWidget::setEnabled);
+        return box;
+    };
+    m_switchPercent = thresholdBox(m_autoSwitchCodex);
+    quotaForm->addRow(QStringLiteral("Switch when 5-hour quota falls to"), m_switchPercent);
+    auto *quotaHint = new QLabel(QStringLiteral("At or below this percentage, or when the 7-day quota runs out, "
+                                               "new sessions use the saved account with the most 5-hour quota above the threshold."));
     quotaHint->setWordWrap(true);
     quota->addWidget(quotaHint);
+    m_restartOnAutoSwitch = new QCheckBox(QStringLiteral("Restart Codex desktop on automatic switches"), this);
+    m_restartOnAutoSwitch->setToolTip(QStringLiteral("Asks Codex to quit normally. If it stays open, the switch is cancelled."));
+    connect(m_autoSwitchCodex, &QCheckBox::toggled, m_restartOnAutoSwitch, &QWidget::setEnabled);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    quota->addWidget(m_restartOnAutoSwitch);
+#else
+    m_restartOnAutoSwitch->hide();
+#endif
     m_autoResetCodex = new QCheckBox(QStringLiteral("Automatically redeem a free Codex reset"));
     quota->addWidget(m_autoResetCodex);
-    auto *resetHint = new QLabel(QStringLiteral("Uses one reset granted today when both the 5-hour and weekly quotas "
+    auto *resetHint = new QLabel(QStringLiteral("Uses one reset granted today when both the 5-hour and 7-day quotas "
                                                "are spent on the active eligible account. Requires a recent Codex CLI."));
     resetHint->setWordWrap(true);
     quota->addWidget(resetHint);
-    m_restartCodexDesktop = new QCheckBox(QStringLiteral("Restart Codex desktop when I switch accounts"), this);
+    m_restartCodexDesktop = new QCheckBox(QStringLiteral("Restart Codex desktop on manual switches"), this);
     m_restartCodexDesktop->setToolTip(QStringLiteral("A manual switch asks the running desktop app to quit, then reopens it with the selected sign-in."));
-    m_forceRestartCodexDesktop = new QCheckBox(QStringLiteral("Force quit Codex if it stays open"), this);
+    m_forceRestartCodexDesktop = new QCheckBox(QStringLiteral("Force quit Codex if it stays open on a manual switch"), this);
     m_forceRestartCodexDesktop->setToolTip(QStringLiteral("A force quit can interrupt active work and discard unsaved changes."));
     auto *forceRestartHint = new QLabel(QStringLiteral("A force quit can interrupt active work and discard unsaved changes."));
     forceRestartHint->setWordWrap(true);
@@ -219,6 +233,20 @@ void ProfileSettingsDialog::setupUi()
 #else
     m_restartCodexDesktop->hide();
     m_forceRestartCodexDesktop->hide();
+#endif
+
+#ifdef Q_OS_WIN
+    auto *antigravity = addSection(general, QStringLiteral("Antigravity switching"));
+    m_autoSwitchAntigravity = new QCheckBox(QStringLiteral("Automatically switch saved Antigravity accounts"));
+    antigravity->addWidget(m_autoSwitchAntigravity);
+    m_antigravitySwitchPercent = thresholdBox(m_autoSwitchAntigravity);
+    addForm(antigravity)->addRow(QStringLiteral("Switch when 5-hour quota falls to"), m_antigravitySwitchPercent);
+    auto *switchHint = new QLabel(QStringLiteral(
+        "When the live Gemini balance reaches this percentage or the 7-day quota runs out, "
+        "use the saved account with the most 5-hour quota above the threshold. "
+        "This can restart Antigravity App and IDE 2.6+ and update the shared agy sign-in."));
+    switchHint->setWordWrap(true);
+    antigravity->addWidget(switchHint);
 #endif
 
     auto *startup = addSection(general, QStringLiteral("Launch"));
@@ -334,6 +362,11 @@ void ProfileSettingsDialog::setupUi()
         return secondary;
     };
     auto *geminiActions = actions(gemini, QStringLiteral("Sign in to Gemini"), &ProfileSettingsDialog::signInNewAccountRequested);
+#ifdef Q_OS_WIN
+    auto *saveSignIn = new QPushButton(QStringLiteral("Save current Antigravity sign-in…"));
+    connect(saveSignIn, &QPushButton::clicked, this, &ProfileSettingsDialog::saveAntigravityRequested);
+    geminiActions->addWidget(saveSignIn);
+#endif
     auto *scan = new QPushButton(QStringLiteral("Scan saved folders"));
     connect(scan, &QPushButton::clicked, this, &ProfileSettingsDialog::scanFolders);
     geminiActions->addWidget(scan);
@@ -547,7 +580,9 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
 
     item->emailEdit = new QLineEdit(rowCard);
     if (snapshot) {
-        item->emailEdit->setText(isCodex ? snapshot->displayEmail : snapshot->visibleEmail());
+        item->emailEdit->setReadOnly(snapshot->hasAntigravitySignIn());
+        item->emailEdit->setText(snapshot->hasAntigravitySignIn() ? snapshot->accountEmail :
+                                 (isCodex ? snapshot->displayEmail : snapshot->visibleEmail()));
     }
     const auto updateEmail = [cardEmail, cardTitle, isCodex](const QString &email) {
         cardEmail->setText(email);
@@ -865,7 +900,15 @@ void ProfileSettingsDialog::syncAccountRows()
                 return key.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
             };
             const bool alreadyListed = std::any_of(m_rows.begin(), m_rows.end(), [&](const auto &row) {
-                return matches(row->originalEmail);
+                if (!matches(row->originalEmail)) {
+                    return false;
+                }
+                row->providerAccountId = snapshot.providerAccountId;
+                if (snapshot.hasAntigravitySignIn()) {
+                    row->emailEdit->setText(snapshot.accountEmail);
+                    row->emailEdit->setReadOnly(true);
+                }
+                return true;
             });
             const bool pendingRemoval = std::any_of(m_deletedProfiles.begin(), m_deletedProfiles.end(), [&](const auto &row) {
                 return matches(row.key);
@@ -885,12 +928,19 @@ void ProfileSettingsDialog::loadPreferences()
     }
     const auto preferences = QuotaPreferences::load(*m_store);
     m_autoSwitchCodex->setChecked(preferences.autoSwitchCodex);
+    m_restartOnAutoSwitch->setEnabled(preferences.autoSwitchCodex);
+    m_restartOnAutoSwitch->setChecked(preferences.restartOnAutoSwitch);
     m_autoResetCodex->setChecked(preferences.autoResetCodex);
     m_restartCodexDesktop->setChecked(preferences.restartCodexDesktop);
     m_forceRestartCodexDesktop->setEnabled(preferences.restartCodexDesktop);
     m_forceRestartCodexDesktop->setChecked(preferences.forceRestartCodexDesktop);
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
+#ifdef Q_OS_WIN
+    m_autoSwitchAntigravity->setChecked(preferences.autoSwitchAntigravity);
+    m_antigravitySwitchPercent->setEnabled(preferences.autoSwitchAntigravity);
+    m_antigravitySwitchPercent->setValue(preferences.antigravitySwitchPercent);
+#endif
     m_refreshSeconds->setValue(preferences.refreshSeconds);
     const auto resetPreferences = ResetTrackers::load(*m_store);
     for (size_t i = 0; i < resetPreferences.size(); ++i) {
@@ -1028,9 +1078,18 @@ void ProfileSettingsDialog::saveAndClose()
     }
 
     if (m_store) {
-        const QuotaPreferences quota{m_autoSwitchCodex->isChecked(), m_switchPercent->value(),
-                                     m_refreshSeconds->value(), m_autoResetCodex->isChecked(),
-                                     m_restartCodexDesktop->isChecked(), m_forceRestartCodexDesktop->isChecked()};
+        auto quota = QuotaPreferences::load(*m_store);
+        quota.autoSwitchCodex = m_autoSwitchCodex->isChecked();
+        quota.switchPercent = m_switchPercent->value();
+        quota.refreshSeconds = m_refreshSeconds->value();
+        quota.autoResetCodex = m_autoResetCodex->isChecked();
+        quota.restartCodexDesktop = m_restartCodexDesktop->isChecked();
+        quota.forceRestartCodexDesktop = m_forceRestartCodexDesktop->isChecked();
+        quota.restartOnAutoSwitch = m_restartOnAutoSwitch->isChecked();
+#ifdef Q_OS_WIN
+        quota.autoSwitchAntigravity = m_autoSwitchAntigravity->isChecked();
+        quota.antigravitySwitchPercent = m_antigravitySwitchPercent->value();
+#endif
         const auto flag = [](const QCheckBox *checkbox) {
             return checkbox->isChecked() ? QStringLiteral("1") : QStringLiteral("0");
         };
@@ -1061,8 +1120,10 @@ void ProfileSettingsDialog::saveAndClose()
             const auto &deleted = m_deletedProfiles.back();
             const bool isCodex = deleted.provider == QStringLiteral("codex") ||
                                  deleted.key.startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive);
-            if ((isCodex && !m_store->dismiss_codex_account(deleted.key, deleted.providerAccountId)) ||
-                !m_store->delete_profile(deleted.key)) {
+            const bool removed = isCodex
+                ? m_store->dismiss_codex_account(deleted.key, deleted.providerAccountId) && m_store->delete_profile(deleted.key)
+                : AntigravitySwitcher::removeProfile(*m_store, deleted.key);
+            if (!removed) {
                 QMessageBox::warning(this, QStringLiteral("Settings"), QStringLiteral("Could not remove the account. Try saving again."));
                 return;
             }

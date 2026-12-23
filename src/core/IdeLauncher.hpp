@@ -65,6 +65,9 @@ public:
     static std::optional<AntigravitySurface> classifyProcessExeName(const QString &exeName);
     static QString findAntigravityAppExecutable();
     static QString findAntigravityIdeExecutable();
+    static bool antigravityIdeSharesSignIn(const QString &executable);
+    static bool prepareAntigravitySwitch(AntigravitySurface target, uint32_t expectedHostPid,
+                                         QList<AntigravitySurface> &closed, QString &error);
     static QString findVsCodeExecutable();
     static QString findExecutableForSurface(AntigravitySurface surface);
     static QString nextIsolatedProfileDir(const std::vector<ProfileSnapshot> &existingProfiles,

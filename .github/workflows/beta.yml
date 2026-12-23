@@ -159,7 +159,7 @@ jobs:
             $configure = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DUNIVERSAL_AGENT_VERSION=$($beta.version)",
                            "-DUNIVERSAL_AGENT_REPOSITORY=https://github.com/$env:GITHUB_REPOSITORY")
             if ($IsWindows) {
-              $configure += @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+              $configure += @('-G', 'Visual Studio 17 2022', '-A', 'x64', '-DBUILD_TESTING=ON')
             } else {
               $configure += @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64')
             }
@@ -167,6 +167,7 @@ jobs:
             cmake --build $build --config Release --parallel 2
 
             if ($IsWindows) {
+              ctest --test-dir $build --build-config Release --output-on-failure --no-tests=error
               New-Item -ItemType Directory $bundle | Out-Null
               Copy-Item "$build/Release/UniversalAgentSwitcher.exe","$build/Release/gemini-pool.exe" -Destination $bundle
               windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --exclude-plugins qsqlodbc,qsqlpsql,qsqlmimer "$bundle/UniversalAgentSwitcher.exe"

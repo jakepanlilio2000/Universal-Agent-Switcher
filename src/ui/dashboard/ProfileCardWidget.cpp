@@ -107,7 +107,7 @@ ProfileCardWidget::ProfileCardWidget(QWidget *parent)
     geminiLayout->setContentsMargins(7, 4, 7, 4);
     geminiLayout->setSpacing(8);
     geminiLayout->addWidget(createCompactMeter(QStringLiteral("5-hour quota"), m_geminiFiveHourUi), 1);
-    geminiLayout->addWidget(createCompactMeter(QStringLiteral("Weekly quota"), m_geminiWeeklyUi), 1);
+    geminiLayout->addWidget(createCompactMeter(QStringLiteral("7-day quota"), m_geminiWeeklyUi), 1);
 
     applyCardBaseStylesheet();
 
@@ -124,7 +124,7 @@ ProfileCardWidget::ProfileCardWidget(QWidget *parent)
     m_actionBtn->setMinimumHeight(27);
     m_actionBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_actionBtn->setCursor(Qt::PointingHandCursor);
-    m_actionBtn->setToolTip(QStringLiteral("Copy email and open Antigravity IDE to switch accounts"));
+    m_actionBtn->setToolTip(QStringLiteral("Switch Antigravity accounts"));
     m_actionBtn->setStyleSheet(QStringLiteral(
         "QPushButton {"
         "  background-color: #1E3A8A;"
@@ -605,6 +605,7 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 
     const bool isCodex = snapshot.isCodex();
     m_needsCodexSignIn = snapshot.needsCodexSignIn();
+    m_signInSaved = snapshot.hasAntigravitySignIn();
     m_provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
     m_displayEmail = snapshot.visibleEmail();
     m_providerAccountId = snapshot.providerAccountId;
@@ -704,7 +705,9 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
             } else {
                 const AntigravitySurface prefSurf = IdeLauncher::surfaceFromSetting(m_preferredSurface, AntigravitySurface::Ide);
                 m_actionBtn->setText(QStringLiteral("Switch (%1)").arg(IdeLauncher::surfaceShortName(prefSurf)));
-                m_actionBtn->setToolTip(QStringLiteral("Copy email and open %1 to switch accounts").arg(IdeLauncher::surfaceDisplayName(prefSurf)));
+                m_actionBtn->setToolTip(m_signInSaved && prefSurf != AntigravitySurface::VsCode
+                    ? QStringLiteral("Restore the saved sign-in. Save your work first. Antigravity may restart.")
+                    : QStringLiteral("Copy email and open %1 to switch accounts").arg(IdeLauncher::surfaceDisplayName(prefSurf)));
             }
         }
     }
@@ -729,11 +732,17 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
             : QStringLiteral("Personal");
         fullTooltip += QStringLiteral(" \u00B7 %1").arg(scopeText);
     }
+    if (m_signInSaved) {
+        fullTooltip += QStringLiteral("\nAntigravity sign-in saved on this PC");
+    }
     m_labelTitle->setToolTip(fullTooltip);
     setToolTip(fullTooltip);
 
     m_accountEmail = snapshot.accountEmail;
     m_syncState = m_needsCodexSignIn ? QStringLiteral("sign_in_required") : snapshot.syncState;
+    if (m_signInSaved && !isLive && snapshot.agUserDir.isEmpty() && snapshot.geminiCliHome.isEmpty()) {
+        m_syncState = QStringLiteral("no_data");
+    }
     m_syncError = snapshot.syncError;
     m_lastSyncedEpoch = snapshot.lastSyncedEpoch;
     m_agHasData = snapshot.agHasData;
@@ -837,7 +846,7 @@ void ProfileCardWidget::updateCountdown()
         m_syncStateLabel->setText(label);
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
             .arg(palette.mutedText()));
-        m_syncStateLabel->setToolTip(QStringLiteral("Click Switch to copy this email and open Antigravity or VS Code"));
+        m_syncStateLabel->setToolTip(m_actionBtn->toolTip());
     } else if (m_syncState == QStringLiteral("sync_error")) {
         QString label = QStringLiteral("Sync error");
         if (!m_syncError.isEmpty()) {
@@ -865,7 +874,7 @@ void ProfileCardWidget::updateCountdown()
             .arg(palette.light ? QStringLiteral("#92400E") : (mono ? QStringLiteral("#A1A1AA") : QStringLiteral("#F59E0B"))));
         m_syncStateLabel->setToolTip(m_syncError);
     } else {
-        m_syncStateLabel->setText(QStringLiteral("No data"));
+        m_syncStateLabel->setText(m_signInSaved ? QStringLiteral("Sign-in saved") : QStringLiteral("No data"));
         m_syncStateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 9px; font-weight: 600; padding: 0px;")
             .arg(palette.mutedText()));
         m_syncStateLabel->setToolTip(QString());
@@ -985,6 +994,14 @@ void ProfileCardWidget::showSwitchSurfaceMenu()
 
     menu->addSeparator();
 
+#ifdef Q_OS_WIN
+    if (m_isLive && (m_liveSurfaces.contains(QStringLiteral("app")) ||
+        (m_liveSurfaces.contains(QStringLiteral("ide")) &&
+         IdeLauncher::antigravityIdeSharesSignIn(IdeLauncher::findAntigravityIdeExecutable())))) {
+        auto *saveAct = menu->addAction(QStringLiteral("Save current Antigravity sign-in…"));
+        connect(saveAct, &QAction::triggered, this, &ProfileCardWidget::saveAntigravityRequested);
+    }
+#endif
     auto *copyAct = menu->addAction(QStringLiteral("Copy Email"));
     connect(copyAct, &QAction::triggered, this, [this, keyForAccount]() {
         emit copyEmailRequested(keyForAccount);

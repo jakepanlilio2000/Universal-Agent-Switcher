@@ -47,6 +47,7 @@ signals:
     void switchProfileRequested(const QString &accountEmail, const QString &surface);
     void copyEmailRequested(const QString &accountEmail);
     void removeProfileRequested(const QString &accountEmail);
+    void saveAntigravityRequested();
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -89,6 +90,7 @@ private:
     QString m_accountStructure;
     QString m_workspaceName;
     bool m_needsCodexSignIn{false};
+    bool m_signInSaved{false};
     bool m_isLive{false};
     QString m_themeId{QStringLiteral("black_chroma")};
     double m_chromaPhase{0.0};

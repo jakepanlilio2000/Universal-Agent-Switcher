@@ -5,6 +5,9 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QVersionNumber>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSet>
@@ -86,6 +89,24 @@ bool focusWindowForPidSet(const QSet<uint32_t> &targetPids)
     BringWindowToTop(ctx.foundHwnd);
     SetForegroundWindow(ctx.foundHwnd);
     return true;
+}
+
+void requestWindowClose(const QSet<uint32_t> &targets, bool visibleOnly)
+{
+    struct Request {
+        const QSet<uint32_t> &pids;
+        bool visibleOnly;
+    } request{targets, visibleOnly};
+    EnumWindows([](HWND window, LPARAM context) -> BOOL {
+        const auto &req = *reinterpret_cast<const Request *>(context);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (req.pids.contains(pid) && !GetWindow(window, GW_OWNER) &&
+            (req.visibleOnly ? IsWindowVisible(window) : GetWindowTextLengthW(window) > 0)) {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&request));
 }
 
 bool isCodexDesktopProcess(HANDLE process, const QString &desktopPath)
@@ -274,6 +295,115 @@ QString IdeLauncher::findAntigravityIdeExecutable()
 #endif
 
     return QString();
+}
+
+bool IdeLauncher::antigravityIdeSharesSignIn(const QString &executable)
+{
+    if (executable.isEmpty()) {
+        return false;
+    }
+    QFile product(QFileInfo(executable).dir().filePath(QStringLiteral("resources/app/product.json")));
+    if (!product.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const auto metadata = QJsonDocument::fromJson(product.readAll()).object();
+    const auto version = QVersionNumber::fromString(metadata.value(QStringLiteral("ideVersion")).toString());
+    return version.normalized() >= QVersionNumber(2, 6);
+}
+
+bool IdeLauncher::prepareAntigravitySwitch(AntigravitySurface target, uint32_t expectedHostPid,
+                                            QList<AntigravitySurface> &closed, QString &error)
+{
+#ifdef Q_OS_WIN
+    QMap<AntigravitySurface, QString> clients;
+    const auto app = findAntigravityAppExecutable();
+    const auto ide = findAntigravityIdeExecutable();
+    if (app.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+        clients.insert(AntigravitySurface::App, QDir::toNativeSeparators(QFileInfo(app).canonicalFilePath()));
+    }
+    if (antigravityIdeSharesSignIn(ide) && ide.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+        clients.insert(AntigravitySurface::Ide, QDir::toNativeSeparators(QFileInfo(ide).canonicalFilePath()));
+    }
+    if (clients.value(target).isEmpty()) {
+        error = QStringLiteral("Install Antigravity App or IDE 2.6 or later to switch saved sign-ins.");
+        return false;
+    }
+
+    // Only ask the installed clients in this Windows session to close normally.
+    // Never stop an interactive agy terminal or force a client past a save prompt.
+    DWORD session = 0;
+    const auto running = [&]() -> std::optional<QMap<uint32_t, AntigravitySurface>> {
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) {
+            return std::nullopt;
+        }
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            return std::nullopt;
+        }
+        QMap<uint32_t, AntigravitySurface> matches;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+            const auto client = classifyProcessExeName(QString::fromWCharArray(entry.szExeFile));
+            DWORD processSession = 0;
+            if (!client || !clients.contains(*client) ||
+                !ProcessIdToSessionId(entry.th32ProcessID, &processSession) || session != processSession) {
+                continue;
+            }
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+            wchar_t path[32768];
+            DWORD length = 32768;
+            if (process && QueryFullProcessImageNameW(process, 0, path, &length) &&
+                clients.value(*client).compare(QString::fromWCharArray(path, length), Qt::CaseInsensitive) == 0) {
+                matches.insert(entry.th32ProcessID, *client);
+            }
+            if (process) {
+                CloseHandle(process);
+            }
+        }
+        const auto status = GetLastError();
+        CloseHandle(snapshot);
+        return status == ERROR_NO_MORE_FILES ? std::make_optional(matches) : std::nullopt;
+    };
+    const auto initial = running();
+    if (!initial) {
+        error = QStringLiteral("Could not check running Antigravity clients. Try again.");
+        return false;
+    }
+    if (expectedHostPid && (!initial->contains(expectedHostPid) || initial->value(expectedHostPid) != target)) {
+        error = QStringLiteral("The active Antigravity client changed. Automatic switching was cancelled.");
+        return false;
+    }
+    if (initial->isEmpty()) {
+        return true;
+    }
+    const QSet<uint32_t> targets(initial->keyBegin(), initial->keyEnd());
+    requestWindowClose(targets, true);
+    QElapsedTimer timer;
+    timer.start();
+    auto remaining = running();
+    while (remaining && !remaining->isEmpty() && timer.elapsed() < 10000) {
+        QThread::msleep(150);
+        remaining = running();
+    }
+    if (remaining) {
+        for (const auto client : *initial) {
+            if (!closed.contains(client) && !remaining->values().contains(client)) {
+                closed.append(client);
+            }
+        }
+        if (remaining->isEmpty()) {
+            return true;
+        }
+    }
+    error = QStringLiteral("Finish saving and quit Antigravity, then try again. The sign-in was kept.");
+#else
+    Q_UNUSED(target);
+    Q_UNUSED(expectedHostPid);
+    Q_UNUSED(closed);
+    error = QStringLiteral("Saved Antigravity sign-ins are available on Windows.");
+#endif
+    return false;
 }
 
 QString IdeLauncher::findVsCodeExecutable()
@@ -1077,15 +1207,7 @@ std::optional<bool> IdeLauncher::closeCodexDesktop(QString &outError, bool force
         return false;
     }
     const QSet<uint32_t> targets(running.cbegin(), running.cend());
-    EnumWindows([](HWND window, LPARAM context) -> BOOL {
-        const auto *pids = reinterpret_cast<const QSet<uint32_t> *>(context);
-        DWORD pid = 0;
-        GetWindowThreadProcessId(window, &pid);
-        if (pids->contains(pid) && !GetWindow(window, GW_OWNER) && GetWindowTextLengthW(window) > 0) {
-            PostMessageW(window, WM_CLOSE, 0, 0);
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&targets));
+    requestWindowClose(targets, false);
     const auto isRunning = [] { return !findRunningCodexDesktopPids().isEmpty(); };
     if (waitForCodexDesktopExit(isRunning, 7000)) {
         return true;

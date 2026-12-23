@@ -26,6 +26,7 @@
 #include "core/QuotaPreferences.hpp"
 #include "core/IdeLauncher.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
+#include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "collectors/gemini/CliTelemetryServer.hpp"
 #include "collectors/resets/ResetTracker.hpp"
 #include "ui/dashboard/ProfileCardWidget.hpp"
@@ -118,6 +119,7 @@ private:
     void applyWindowTheme();
     void updateProviderFilterStyles(int allCount = -1, int geminiCount = -1, int codexCount = -1);
     void showSignInMenu();
+    void saveAntigravitySignIn();
     bool importCodexLogin(const QString &path, QWidget *dialogParent = nullptr);
     void completeCodexSignIn(const QString &path, int retries);
     void codexLoginSaved();
@@ -140,6 +142,7 @@ private:
     QPoint clampToAvailableScreen(const QPoint &desiredPos, const QSize &windowSize) const;
 
     std::shared_ptr<QuotaStore> m_store;
+    AntigravitySwitcher m_antigravity;
     QuotaPreferences m_quotaPreferences;
     QElapsedTimer m_lastCodexSwitch;
     std::unique_ptr<AntigravityPoller> m_poller;
@@ -187,6 +190,7 @@ private:
     std::vector<ProfileCardWidget*> m_cardWidgets;
     ProfileSettingsDialog *m_settingsDialog{nullptr};
     QTimer m_refreshTimer;
+    QTimer m_resetAgeTimer;
     QTimer m_chromaTimer;
     QString m_themeId{QStringLiteral("black_chroma")};
     double m_chromaPhase{0.0};

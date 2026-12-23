@@ -44,6 +44,11 @@ struct CachedSidecarEndpoint {
     int quotaProbeFailures{0};
 };
 
+struct LiveAntigravityQuota {
+    QuotaWindowSnapshot fiveHour;
+    QuotaWindowSnapshot sevenDay;
+};
+
 struct LiveAccountSession {
     QString accountEmail;
     uint32_t sidecarPid{0};
@@ -51,6 +56,8 @@ struct LiveAccountSession {
     QString surface;
     QStringList surfaces;
     QHash<QString, uint32_t> surfaceHostPids;
+    // Only quota readings from the current local desktop poll can trigger a switch.
+    QHash<QString, LiveAntigravityQuota> desktopQuotas;
 };
 
 struct SshRemoteTarget {
@@ -137,6 +144,7 @@ public slots:
 
 signals:
     void quotas_updated();
+    void codex_quotas_updated();
     void profile_auto_added(const QString &accountEmail);
     void poll_completed();
     void remote_ssh_status_changed();
@@ -249,6 +257,7 @@ signals:
     void poll_remote_ssh_now_requested();
     void register_pending_dir_requested(const QString &userDataDir);
     void quotas_updated();
+    void codex_quotas_updated();
     void profile_auto_added(const QString &accountEmail);
     void poll_completed();
     void remote_ssh_status_changed();

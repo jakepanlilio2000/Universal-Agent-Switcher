@@ -62,6 +62,7 @@ signals:
     void profilesUpdated();
     void accountsDiscovered();
     void signInNewAccountRequested();
+    void saveAntigravityRequested();
     void codexSignInRequested();
     void codexImportRequested(const QString &path);
     void dashboardPositionRequested(Qt::Corner corner);
@@ -98,10 +99,13 @@ private:
     QTreeWidget *m_remoteSshStatusTree{nullptr};
     QCheckBox *m_autostartCheckBox{nullptr};
     QCheckBox *m_autoSwitchCodex{nullptr};
+    QCheckBox *m_restartOnAutoSwitch{nullptr};
     QCheckBox *m_autoResetCodex{nullptr};
     QCheckBox *m_restartCodexDesktop{nullptr};
     QCheckBox *m_forceRestartCodexDesktop{nullptr};
     QSpinBox *m_switchPercent{nullptr};
+    QCheckBox *m_autoSwitchAntigravity{nullptr};
+    QSpinBox *m_antigravitySwitchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};
     QComboBox *m_preferredSurfaceCombo{nullptr};
     QComboBox *m_dashboardViewCombo{nullptr};

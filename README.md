@@ -71,11 +71,11 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 | **Gemini** | Track Antigravity quota, switch saved accounts, or route Gemini CLI requests through an available profile with the bundled `gemini-pool` utility. |
 | **Claude Code** | Save an existing sign-in or add another account. Each saved profile opens Claude Code in its own configuration directory. |
 
-Open **Settings → General** to set the refresh interval or enable automatic Codex switching. When the active account's lowest fresh quota reading reaches your threshold, the switcher looks for a saved account with more quota remaining. The selected account becomes the default for new Codex sessions. Other Settings pages cover dashboard appearance, profile management, and VS Code Remote SSH monitoring.
+Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The threshold is the percentage **remaining in the 5-hour window**. At 10%, for example, a fresh reading of 10% or less triggers a switch. An exhausted 7-day limit also triggers a switch. Set the threshold to 0% to switch only on exhaustion.
 
-On Windows and macOS, **Restart Codex desktop when I switch accounts** closes the running desktop app during a manual default or desktop switch and reopens it with the selected saved sign-in. The option is off by default. If Codex stays open, quit it and retry the switch.
+The switcher selects the saved sign-in with the most 5-hour quota above the threshold. It skips accounts with stale readings, a reported 7-day balance of zero, a sync error, or a missing or mismatched sign-in. If no account qualifies, the current sign-in stays in place. The new default applies to new Codex sessions. Restart open terminals to pick it up.
 
-Enable **Force quit Codex if it stays open** to try a normal quit first, then force quit and reopen Codex if needed. Force quitting can interrupt active work and discard unsaved changes.
+Windows and macOS have separate desktop restart options for manual and automatic switches. Both are off by default. A restart asks the running desktop app to quit and reopens it with the selected sign-in. If Codex stays open during an automatic switch, the switch is cancelled. Manual switches can optionally force quit after a normal quit fails. Force quitting can interrupt work and discard unsaved changes.
 
 **Settings → Accounts** has separate tabs for Gemini, Codex, and Claude Code. Start with the provider's sign-in action. Gemini can scan or add folders manually, Codex can import an existing sign-in, and Claude Code can use your current sign-in. The Codex and Claude Code tabs also open their default profile folders.
 
@@ -85,15 +85,35 @@ The switcher reuses a newer saved sign-in for the same Codex member and workspac
 
 Choose from 17 dashboard themes under **Settings → Dashboard**, including Night, Light, Chroma, and Night Chroma.
 
-**Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and weekly limits are spent. The app refreshes quotas after redemption.
+**Automatically redeem a free Codex reset** is off by default. With a recent Codex CLI, it uses up to one spendable banked reset granted that day for the active eligible account when OpenAI confirms both the 5-hour and 7-day limits are spent. The app refreshes quotas after redemption.
 
 Under **General → Launch**, you can open Codex or Claude Code whenever the switcher starts. The options appear when the corresponding agent is installed. Codex uses the desktop app when detected and the CLI otherwise. Claude Code opens in a terminal.
 
 Under **Remote SSH**, see each checked host's connection result and last check time. Use **Check saved connections** to retry saved hosts. Save newly added hosts first.
 
+### Direct Antigravity switching on Windows
+
+1. Sign in to Antigravity App or Antigravity IDE 2.6 or later. In the switcher, choose **Add account → Gemini · Save current Antigravity sign-in…**. You can also save from the live account card menu or **Settings → Accounts → Gemini**.
+2. Confirm the email shown in Antigravity and click **Save**. Repeat once for each account. Existing profile labels and folders are kept. Previously linked accounts need to be saved once here.
+3. Save your work, then choose **Switch** on a saved card or select the account in the tray. The switcher asks running clients to close normally and reopens them after switching. If a client stays open, finish saving, quit it and try again.
+
+The App, modern IDE and initialized Google `agy` CLI [share a sign-in](https://github.com/anglee0323/agy-switch/blob/main/docs/account-scopes.md). Start a new `agy` command after switching. VS Code, older IDEs, other operating systems and profiles without a saved sign-in use the manual flow.
+
+Save and Switch run locally. The switcher keeps each saved sign-in in Windows Credential Manager under your user account and stores a reference in the profile database. Switch updates the shared Antigravity credential and the native session file only if the `~/.gemini/antigravity-cli` directory already exists. Removing a saved profile removes the switcher's copy. You remain signed in to the active client.
+
+The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. It sends no tokens for verification. Antigravity handles renewal. If the client asks you to sign in again, do so and save the updated sign-in. The switcher won't replace an unsaved active account, so save that one first. Quota tracking continues to use the live client or configured profile folder.
+
+### Automatic Antigravity switching on Windows
+
+Save at least two Antigravity sign-ins, then enable **Settings → General → Antigravity switching → Automatically switch saved Antigravity accounts**. This is off by default. Set the remaining 5-hour quota threshold separately from Codex. The default is **10%**. Choose **0%** to switch only on exhaustion.
+
+A fresh Gemini reading from the local App or a shared-sign-in IDE triggers a switch at or below the threshold, or when the 7-day balance reaches zero. Keep your work saved. Automatic switching can restart both clients and updates the initialized `agy` session. It never force quits. VS Code and remote SSH sessions cannot trigger a switch.
+
+The switcher chooses the saved account with the most 5-hour quota above the threshold, skipping unavailable sign-ins, failed syncs and exhausted 7-day balances. Inactive accounts can use their last known quota until the reported reset, for at most the length of that window. Readings without a reset time expire after two background refresh intervals. Open each account once to collect quota data. If no eligible account is available, the current account stays active.
+
 ### Public reset trackers
 
-All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements and how long ago each reset happened in **Overview** and the matching provider view. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
+All three trackers are off by default. Enable a tracker under **Settings → Reset trackers**. The dashboard shows the latest public announcements and how long ago each reset happened in **Overview** and the matching provider view. Elapsed times and countdowns use seconds, minutes, hours and days. These announcements are separate from your personal quota countdowns. The built-in sources are [Claude Resets](https://claude-resets.com/), [Antigravity Reset](https://antigravityreset.app/), and [Codex Resets](https://codex-resets.com/).
 
 A new Antigravity announcement from the last 24 hours prompts the switcher to recheck your quotas. Each account still shows the quota reported for that account. Google refreshes Antigravity quotas on the schedule for your plan. Anthropic occasionally offers free resets to eligible Claude accounts that you redeem through Claude's **Settings → Usage**. Only Codex supports automatic banked reset redemption in Universal Agent Switcher. [Antigravity quota schedule](https://antigravity.google/docs/plans) · [Claude limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
 
@@ -101,12 +121,14 @@ Leave **Custom API URL** blank to use the built-in source, or enter an HTTP or H
 
 ## Build from source
 
-Install CMake 3.22+, a C++20 compiler, and Qt 6.5+ development packages for Widgets, Network, and SQL with the SQLite driver. If CMake does not find Qt, add `-DCMAKE_PREFIX_PATH=/path/to/Qt` to the configure command.
+Install CMake 3.22+, a C++20 compiler, and Qt 6.5+ development packages for Widgets, Concurrent, Network, and SQL with the SQLite driver. If CMake does not find Qt, add `-DCMAKE_PREFIX_PATH=/path/to/Qt` to the configure command.
 
 ~~~sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ~~~
+
+For the regression tests, install the Qt Test component, add `-DBUILD_TESTING=ON` to the configure command and build again. With the Qt runtime and SQLite plugin available, run `ctest --test-dir build -C Release --output-on-failure`. The tests use temporary profiles, a simulated credential store and fake sign-ins.
 
 On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --install build --config Release --prefix dist` stages a Linux or macOS package.
 
