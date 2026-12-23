@@ -7,15 +7,25 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <memory>
+#include <optional>
 
 struct LiveAccountSession;
 struct QuotaPreferences;
+
+struct AntigravityLogin {
+    QString user;
+    QString cliFile;
+
+    static AntigravityLogin detect(const QString &cliDirectory, const QString &overrideValue);
+};
 
 // Only the empty key identifies Antigravity's active session. All other keys
 // belong to this app. A missing entry is a successful read with empty data.
 class AntigravityBackend {
 public:
     virtual ~AntigravityBackend() = default;
+    void beginSession();
+    AntigravityLogin login() const;
     virtual bool read(const QString &key, QByteArray &data) const;
     virtual bool write(const QString &key, const QByteArray &data) const;
     std::optional<ExtractedOAuthCredentials> savedCredentials(const ProfileSnapshot &profile) const;
@@ -23,6 +33,9 @@ public:
     virtual bool prepare(AntigravitySurface target, uint32_t expectedHostPid,
                          QList<AntigravitySurface> &closed, QString &error) const;
     virtual void reopen(AntigravitySurface surface) const;
+
+private:
+    std::optional<AntigravityLogin> m_login;
 };
 
 class AntigravitySwitcher : public QObject {

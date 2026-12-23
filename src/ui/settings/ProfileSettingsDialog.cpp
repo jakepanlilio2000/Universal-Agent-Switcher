@@ -244,6 +244,9 @@ void ProfileSettingsDialog::setupUi()
         "Google may renew access for inactive accounts. Checking quota leaves your open apps and active account unchanged."));
     refreshHint->setWordWrap(true);
     antigravity->addWidget(refreshHint);
+    m_savedSignInSummary = new QLabel;
+    m_savedSignInSummary->setWordWrap(true);
+    antigravity->addWidget(m_savedSignInSummary);
     m_autoSwitchAntigravity = new QCheckBox(QStringLiteral("Automatically switch saved Antigravity accounts"));
     antigravity->addWidget(m_autoSwitchAntigravity);
     m_antigravitySwitchPercent = thresholdBox(m_autoSwitchAntigravity);
@@ -559,6 +562,13 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
     cardEmail->setWordWrap(true);
     cardEmail->setStyleSheet(QStringLiteral("color: #A6B3C8; font-size: 11px;"));
     identity->addWidget(cardEmail);
+#ifdef Q_OS_WIN
+    if (!isCodex) {
+        item->signInStatus = new QLabel(rowCard);
+        item->signInStatus->setWordWrap(true);
+        identity->addWidget(item->signInStatus);
+    }
+#endif
     header->addLayout(identity, 1);
     auto *details = new QToolButton(rowCard);
     details->setText(QStringLiteral("Edit"));
@@ -716,7 +726,14 @@ void ProfileSettingsDialog::useDefaultPaths(ProfileRowItem *row)
 void ProfileSettingsDialog::updateAccountPlaceholders()
 {
     std::array<int, 2> count{};
+    int saved = 0;
     for (const auto &row : m_rows) {
+        if (row->signInStatus) {
+            const bool linked = row->providerAccountId.startsWith(QStringLiteral("antigravity:"));
+            saved += linked;
+            row->signInStatus->setText(linked ? QStringLiteral("Antigravity sign-in saved")
+                                              : QStringLiteral("No saved Antigravity sign-in"));
+        }
         const bool codex = row->provider == QStringLiteral("codex");
         const auto index = count[codex]++;
         row->agDirEdit->setPlaceholderText(codex
@@ -726,6 +743,14 @@ void ProfileSettingsDialog::updateAccountPlaceholders()
         if (row->cliHomeEdit) {
             row->cliHomeEdit->setPlaceholderText(DefaultPaths::placeholderCliHome(index));
         }
+    }
+    if (m_savedSignInSummary) {
+        auto summary = count[0] ? QStringLiteral("Gemini profiles with a saved sign-in · %1 of %2").arg(saved).arg(count[0])
+                                : QStringLiteral("No Antigravity sign-ins saved yet.");
+        if (!saved || saved < count[0]) {
+            summary += QStringLiteral("\nUnder Accounts → Gemini, choose Save current Antigravity sign-in for each account.");
+        }
+        m_savedSignInSummary->setText(summary);
     }
     for (size_t i = 0; i < count.size(); ++i) {
         m_emptyAccountLabels[i]->setVisible(count[i] == 0);

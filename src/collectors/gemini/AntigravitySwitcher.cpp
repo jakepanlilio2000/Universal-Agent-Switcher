@@ -69,7 +69,7 @@ QString replaceSession(const AntigravityBackend &backend, const QByteArray &prev
         return QStringLiteral("The agy directory is a link. The account was kept.");
     }
     const bool syncCli = directory.exists();
-    const auto path = QDir(directory.absoluteFilePath()).filePath(QStringLiteral("antigravity-oauth-token"));
+    const auto path = QDir(directory.absoluteFilePath()).filePath(backend.login().cliFile);
     QSaveFile staged(path);
     if (syncCli) {
         const QFileInfo file(path);
@@ -164,6 +164,7 @@ void AntigravitySwitcher::start(std::function<Result()> operation)
         if (!lock.tryLock()) {
             return Result{{}, QStringLiteral("Antigravity accounts are busy. Try again.")};
         }
+        m_backend->beginSession();
         return operation();
     }));
 }

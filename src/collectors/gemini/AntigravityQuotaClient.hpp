@@ -27,6 +27,7 @@ private:
         QString email;
         QString savedKey;
         bool renewed{false};
+        QByteArray sourceTag;
     };
     struct Access {
         QString token;
@@ -37,7 +38,8 @@ private:
 
     bool stillCurrent(const Account &account) const;
     void watch(const Account &account, QNetworkReply *reply, Callback finished);
-    void checkSaved(const ProfileSnapshot &profile, bool forceRenewal);
+    void checkSaved(const ProfileSnapshot &profile, const QByteArray &rejectedTag = {});
+    void rejectAccess(const Account &account);
     void requestQuota(const Account &account, const QString &accessToken, Endpoint endpoint = Endpoint::Summary);
     void fail(const Account &account, const QString &error, bool signIn = false);
 
@@ -49,4 +51,5 @@ private:
     QHash<QString, QPointer<QNetworkReply>> m_pending;
     QHash<QString, Access> m_access;
     QHash<QString, qint64> m_retryAfter;
+    QHash<QString, QByteArray> m_rejectedAccess;
 };

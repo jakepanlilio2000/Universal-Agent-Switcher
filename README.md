@@ -101,15 +101,21 @@ The App, modern IDE and initialized Google `agy` CLI [share a sign-in](https://g
 
 Save and Switch run locally. The switcher keeps each saved sign-in in Windows Credential Manager under your user account and stores a reference in the profile database. Switch updates the shared Antigravity credential and the native session file only if the `~/.gemini/antigravity-cli` directory already exists. Removing a saved profile removes the switcher's copy. You remain signed in to the active client.
 
+On Windows, the switcher selects the [unified Antigravity session](https://aiswitcher.dev/docs/supported-tools/) when `~/.gemini/antigravity-unified-session` exists, unless `AGY_UNIFIED_LOGIN` is set to `false`, `off` or `0`. Otherwise it selects the legacy session. The other session may belong to a different account and is left alone. This follows the default for agy 1.5.30 and later. For older CLI versions, make sure the switcher and CLI use the same sign-in mode before switching.
+
 The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. The Save and Switch actions send no tokens for verification. Antigravity handles its own session renewal. If the client asks you to sign in again, do so and save the updated sign-in. The switcher won't replace an unsaved active account, so save that one first. By default, quota tracking uses the live client or configured profile folder.
 
 ### Background quota refresh for saved Antigravity accounts on Windows
+
+If you're upgrading from v0.7.0, check **Settings → Accounts → Gemini**. Profiles from earlier versions can have quota history without a saved sign-in. Choose **Save current Antigravity sign-in** once for each account you want to refresh. **General → Antigravity switching** shows how many profiles have saved sign-ins.
 
 Turn on **Settings → General → Antigravity switching → Refresh all saved Antigravity quotas in the background** and save your settings. This is an independent opt-in. You can leave automatic switching off.
 
 The switcher checks saved accounts when you enable the option, on startup, after saving a sign-in and at the **Background refresh** interval. Use **Refresh** for an immediate check. Accounts already reporting live quota keep their live readings. Inactive cards show **Background** and the age of the last successful refresh.
 
-This option lets the switcher use each saved sign-in with Google's quota service and request renewed access from Google when needed. Renewed access tokens stay in memory. Quota checks leave your current desktop, IDE and CLI sign-ins unchanged and never open or close a client. If Google rejects a saved sign-in, the card keeps its last quota reading and shows the error. Sign in to that account and save it again to reconnect it. Rate limits and failures affect only the account being checked.
+This option lets the switcher use each saved sign-in with Google's quota service and request renewed access from Google when needed. Renewed access tokens stay in memory. Quota checks leave your current desktop, IDE and CLI sign-ins unchanged and never open or close a client. Rate limits and failures affect only the account being checked.
+
+Some unified sign-ins lack the OAuth client details needed for renewal. For these accounts, background refresh works only while the saved access token is valid. On expiry or rejected renewal, the card keeps its last reading and shows **Sign in required**. Refresh access in Antigravity and save the current sign-in again to resume checks. The switcher skips repeated attempts with the same rejected token.
 
 ### Automatic Antigravity switching on Windows
 

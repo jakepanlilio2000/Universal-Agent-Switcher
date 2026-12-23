@@ -24,6 +24,7 @@ struct RemoteSshHostStatus;
 
 struct ProfileRowItem {
     QWidget *containerWidget{nullptr};
+    QLabel *signInStatus{nullptr};
     QLineEdit *labelEdit{nullptr};
     QLineEdit *emailEdit{nullptr};
     QComboBox *tierCombo{nullptr};
@@ -105,6 +106,7 @@ private:
     QCheckBox *m_forceRestartCodexDesktop{nullptr};
     QSpinBox *m_switchPercent{nullptr};
     QCheckBox *m_autoSwitchAntigravity{nullptr};
+    QLabel *m_savedSignInSummary{nullptr};
     QCheckBox *m_refreshSavedAntigravity{nullptr};
     QSpinBox *m_antigravitySwitchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};

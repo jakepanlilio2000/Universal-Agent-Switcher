@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -302,6 +303,35 @@ private slots:
         QVERIFY(QFile::exists(QDir(current.agUserDir).filePath("auth.json")));
     }
 
+    void profileWithoutSavedSignIn()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("test.db"));
+        ProfileConfig profile;
+        profile.accountEmail = "a@example.com";
+        profile.label = "Previously live";
+        QVERIFY(store.add_profile(profile));
+        QVERIFY(store.set_profile_sync_status(profile.accountEmail, "active", 123, {}));
+        auto backend = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        const auto *vault = backend.get();
+        FakeGoogle network;
+        AntigravityQuotaClient client(store, network, [](const QString &) { return false; }, std::move(backend));
+        client.refresh(store.load_snapshots());
+        QCOMPARE(store.get_profile(profile.accountEmail)->syncState, "idle");
+
+        QuotaPreferences preferences;
+        preferences.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", preferences.serialized()));
+        client.refresh(store.load_snapshots());
+        const auto result = store.load_snapshots().front();
+        QCOMPARE(result.syncState, "sign_in_required");
+        QVERIFY(result.syncError.contains("Save this account"));
+        QCOMPARE(result.lastSyncedEpoch, 123);
+        QCOMPARE(vault->reads, 0);
+        QVERIFY(network.requests.isEmpty());
+    }
+
     void refreshSavedAccounts()
     {
         QTemporaryDir temp;
@@ -406,6 +436,63 @@ private slots:
         QCOMPARE(vault->preparations, 0);
         QCOMPARE(vault->activeReads, 0);
         QVERIFY(!QFileInfo::exists(vault->directory));
+    }
+
+    void refreshWithoutOAuthClient()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("test.db"));
+        QuotaPreferences preferences;
+        preferences.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", preferences.serialized()));
+        auto source = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *saved = source.get();
+        AntigravitySwitcher switcher(store, std::move(source));
+        QSignalSpy signalsSaved(&switcher, &AntigravitySwitcher::saved);
+        auto session = signIn("a", false);
+        saved->entries[{}] = session;
+        switcher.saveCurrent("a@example.com");
+        QTRY_COMPARE(signalsSaved.size(), 1);
+        const auto key = store.get_profile("a@example.com")->providerAccountId;
+        auto backend = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *vault = backend.get();
+        vault->entries[key] = session;
+        FakeGoogle network;
+        AntigravityQuotaClient client(store, network, [](const QString &) { return false; }, std::move(backend));
+        auto refresh = [&] { client.refresh(store.load_snapshots()); };
+        const QByteArray response = R"({"quotas":[{"modelGroup":"Gemini","remainingPercent":58}]})";
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        network.requests.takeFirst()->respond(200, response);
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        network.requests.takeFirst()->respond(401, {});
+        refresh();
+        QVERIFY(network.requests.isEmpty());
+        const auto rejected = store.load_snapshots().front();
+        QCOMPARE(rejected.syncState, "sign_in_required");
+        QCOMPARE(rejected.geminiFiveHour.remainingFraction, 0.58);
+        QVERIFY(rejected.syncError.contains("save this sign-in again"));
+
+        // A new access token can have the same refresh token and saved key.
+        session.replace("dummy-access-a", "new-access-a");
+        vault->entries[key] = session;
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        auto *fresh = network.requests.takeFirst();
+        QCOMPARE(fresh->request().rawHeader("Authorization"), "Bearer new-access-a");
+        fresh->respond(200, response);
+        QCOMPARE(store.get_profile("a@example.com")->syncState, "background");
+
+        session.replace("2030-", "2000-");
+        vault->entries[key] = session;
+        refresh();
+        QVERIFY(network.requests.isEmpty());
+        QCOMPARE(store.get_profile("a@example.com")->syncState, "sign_in_required");
+        QCOMPARE(vault->entries.value(key), session);
+        QCOMPARE(vault->activeReads, 0);
+        QCOMPARE(vault->preparations, 0);
     }
 
     void refreshSavedAccess()
@@ -599,6 +686,57 @@ private slots:
         QTRY_COMPARE(mismatch.size(), 1);
         QCOMPARE(changedFake->preparations, 0);
         QCOMPARE(changedFake->entries.value({}), signIn("c"));
+    }
+
+    void antigravityUnifiedSession()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto dir = temp.filePath("antigravity-cli");
+        const auto marker = temp.filePath("antigravity-unified-session");
+        QCOMPARE(AntigravityLogin::detect(dir, "true").user, "antigravity");
+        QFile flag(marker);
+        QVERIFY(flag.open(QIODevice::WriteOnly));
+        flag.close();
+        QCOMPARE(AntigravityLogin::detect(dir, {}).user, "antigravity-unified");
+        QCOMPARE(AntigravityLogin::detect(dir, "FALSE").user, "antigravity");
+        QCOMPARE(AntigravityLogin::detect(dir, "0").cliFile, "antigravity-oauth-token");
+
+        const auto oldFlag = qgetenv("AGY_UNIFIED_LOGIN");
+        const auto restoreFlag = qScopeGuard([oldFlag] {
+            if (oldFlag.isNull()) qunsetenv("AGY_UNIFIED_LOGIN");
+            else qputenv("AGY_UNIFIED_LOGIN", oldFlag);
+        });
+        qunsetenv("AGY_UNIFIED_LOGIN");
+        QVERIFY(QDir().mkpath(dir));
+        QFile legacy(QDir(dir).filePath("antigravity-oauth-token"));
+        QVERIFY(legacy.open(QIODevice::WriteOnly));
+        legacy.write("different account");
+        legacy.close();
+        QuotaStore store(temp.filePath("test.db"));
+        auto backend = std::make_unique<FakeBackend>(dir);
+        auto *fake = backend.get();
+        AntigravitySwitcher client(store, std::move(backend));
+        QSignalSpy saved(&client, &AntigravitySwitcher::saved);
+        QSignalSpy success(&client, &AntigravitySwitcher::switched);
+        fake->entries[{}] = signIn("a");
+        client.saveCurrent({});
+        QTRY_COMPARE(saved.size(), 1);
+        fake->entries.remove({});
+        // A change during preparation must never redirect the write to another session.
+        fake->onPrepare = [marker] { QFile::remove(marker); };
+        client.switchAccount("a@example.com", AntigravitySurface::App);
+        QTRY_COMPARE(success.size(), 1);
+        QVERIFY(!QFileInfo::exists(marker));
+        QCOMPARE(fake->login().user, "antigravity-unified");
+        QFile unified(QDir(dir).filePath("antigravity-oauth-token-unified"));
+        QVERIFY(unified.open(QIODevice::ReadOnly));
+        QCOMPARE(unified.readAll(), signIn("a"));
+        QVERIFY(legacy.open(QIODevice::ReadOnly));
+        QCOMPARE(legacy.readAll(), "different account");
+        client.saveCurrent({});
+        QTRY_COMPARE(saved.size(), 2);
+        QCOMPARE(fake->login().user, "antigravity");
     }
 
     void antigravitySwitch()

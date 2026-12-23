@@ -1,17 +1,43 @@
 #include "collectors/gemini/AntigravitySwitcher.hpp"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <wincred.h>
+#endif
 
+AntigravityLogin AntigravityLogin::detect(const QString &cliDirectory, const QString &overrideValue)
+{
+    const auto flag = overrideValue.trimmed().toLower();
+    const auto marker = QFileInfo(cliDirectory).dir().filePath(QStringLiteral("antigravity-unified-session"));
+    const bool disabled = flag == QStringLiteral("false") || flag == QStringLiteral("0") || flag == QStringLiteral("off");
+    if (!disabled && QFileInfo(marker).isFile()) {
+        return {QStringLiteral("antigravity-unified"), QStringLiteral("antigravity-oauth-token-unified")};
+    }
+    return {QStringLiteral("antigravity"), QStringLiteral("antigravity-oauth-token")};
+}
+
+void AntigravityBackend::beginSession()
+{
+    // Pin both locations for this operation, including any rollback. The other
+    // session can belong to a different account and must never be a fallback.
+    m_login = AntigravityLogin::detect(cliDirectory(), qEnvironmentVariable("AGY_UNIFIED_LOGIN"));
+}
+
+AntigravityLogin AntigravityBackend::login() const
+{
+    return m_login ? *m_login : AntigravityLogin::detect(cliDirectory(), qEnvironmentVariable("AGY_UNIFIED_LOGIN"));
+}
+
+#ifdef Q_OS_WIN
 namespace {
-QString credentialTarget(const QString &key)
+QString credentialTarget(const AntigravityBackend &backend, const QString &key)
 {
     if (key.isEmpty()) {
-        return QStringLiteral("gemini:antigravity");
+        return QStringLiteral("gemini:") + backend.login().user;
     }
     static const QRegularExpression savedKey(QStringLiteral(R"(\Aantigravity:[0-9a-f]{64}\z)"));
     return savedKey.match(key).hasMatch() ? QStringLiteral("UniversalAgentSwitcher:") + key : QString();
@@ -23,7 +49,7 @@ bool AntigravityBackend::read(const QString &key, QByteArray &data) const
 {
     data.clear();
 #ifdef Q_OS_WIN
-    const auto target = credentialTarget(key).toStdWString();
+    const auto target = credentialTarget(*this, key).toStdWString();
     if (target.empty()) {
         return false;
     }
@@ -43,7 +69,7 @@ bool AntigravityBackend::read(const QString &key, QByteArray &data) const
 bool AntigravityBackend::write(const QString &key, const QByteArray &data) const
 {
 #ifdef Q_OS_WIN
-    auto target = credentialTarget(key).toStdWString();
+    auto target = credentialTarget(*this, key).toStdWString();
     if (target.empty() || data.size() > CRED_MAX_CREDENTIAL_BLOB_SIZE) {
         return false;
     }
@@ -52,7 +78,7 @@ bool AntigravityBackend::write(const QString &key, const QByteArray &data) const
         return CredDeleteW(target.c_str(), CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
     }
 
-    auto user = (key.isEmpty() ? QStringLiteral("antigravity") : key).toStdWString();
+    auto user = (key.isEmpty() ? login().user : key).toStdWString();
     CREDENTIALW credential{};
     credential.Type = CRED_TYPE_GENERIC;
     credential.TargetName = target.data();
