@@ -740,9 +740,6 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 
     m_accountEmail = snapshot.accountEmail;
     m_syncState = m_needsCodexSignIn ? QStringLiteral("sign_in_required") : snapshot.syncState;
-    if (m_signInSaved && !isLive && snapshot.agUserDir.isEmpty() && snapshot.geminiCliHome.isEmpty()) {
-        m_syncState = QStringLiteral("no_data");
-    }
     m_syncError = snapshot.syncError;
     m_lastSyncedEpoch = snapshot.lastSyncedEpoch;
     m_agHasData = snapshot.agHasData;
@@ -839,7 +836,7 @@ void ProfileCardWidget::updateCountdown()
             .arg(palette.light ? QStringLiteral("#1D4ED8") : (mono ? QStringLiteral("#D4D4D8") : QStringLiteral("#60A5FA"))));
         m_syncStateLabel->setToolTip(QString());
     } else if (m_syncState == QStringLiteral("idle")) {
-        QString label = QStringLiteral("Not active");
+        QString label = m_signInSaved ? QStringLiteral("Sign-in saved") : QStringLiteral("Not active");
         if (m_lastSyncedEpoch > 0) {
             label += QStringLiteral(" \u00B7 %1").arg(TimezoneReset::formatRelativeAge(nowSec - m_lastSyncedEpoch));
         }

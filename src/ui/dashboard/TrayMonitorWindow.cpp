@@ -62,6 +62,9 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
     setupTray();
 
     connect(&m_antigravity, &AntigravitySwitcher::saved, this, [this](const QString &email) {
+        if (m_quotaPreferences.refreshSavedAntigravity) {
+            m_poller->poll_antigravity_now();
+        }
         const auto message = QStringLiteral("Saved the Antigravity sign-in for %1 on this PC.").arg(email);
         if (m_settingsDialog && m_settingsDialog->isVisible()) {
             m_settingsDialog->syncAccountRows();

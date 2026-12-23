@@ -65,6 +65,8 @@ add_library(gemini_collectors STATIC
     src/collectors/gemini/AntigravitySwitcher.hpp
     src/collectors/gemini/AntigravitySwitcher.cpp
     src/collectors/gemini/AntigravityBackend.cpp
+    src/collectors/gemini/AntigravityQuotaClient.hpp
+    src/collectors/gemini/AntigravityQuotaClient.cpp
     src/collectors/gemini/CliTelemetryServer.hpp
     src/collectors/gemini/CliTelemetryServer.cpp
     src/collectors/codex/CodexUsageClient.hpp

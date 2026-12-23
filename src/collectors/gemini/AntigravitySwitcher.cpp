@@ -26,6 +26,12 @@ struct Session {
         return hasAccess && !refresh.isEmpty();
     }
 
+    bool matches(const ProfileSnapshot &profile) const
+    {
+        return valid() && key(profile.accountEmail) == profile.providerAccountId &&
+               (email.isEmpty() || email.compare(profile.accountEmail, Qt::CaseInsensitive) == 0);
+    }
+
     // A renewed access token must still identify the same saved sign-in.
     QString key(const QString &address) const
     {
@@ -89,6 +95,34 @@ QString replaceSession(const AntigravityBackend &backend, const QByteArray &prev
     }
     return QStringLiteral("Could not verify or restore the Antigravity sign-in. Check the client before retrying.");
 }
+}
+
+std::optional<ExtractedOAuthCredentials> AntigravityBackend::savedCredentials(const ProfileSnapshot &profile) const
+{
+    // An empty key denotes the active desktop credential. Background polling
+    // must only ever read a saved copy belonging to the requested profile.
+    QByteArray bytes;
+    if (!profile.hasAntigravitySignIn() || !read(profile.providerAccountId, bytes) ||
+        !parseSession(bytes).matches(profile)) {
+        return std::nullopt;
+    }
+    const auto root = QJsonDocument::fromJson(bytes).object();
+    const auto token = root.value(QStringLiteral("token")).toObject();
+    const auto field = [&](const QString &name) {
+        return token.value(name).toString(root.value(name).toString());
+    };
+    ExtractedOAuthCredentials credentials;
+    credentials.email = profile.accountEmail;
+    credentials.accessToken = token.value(QStringLiteral("access_token")).toString();
+    credentials.refreshToken = token.value(QStringLiteral("refresh_token")).toString();
+    const auto expiry = QDateTime::fromString(token.value(QStringLiteral("expiry")).toString(), Qt::ISODate);
+    credentials.expiresAt = expiry.isValid() ? expiry.toSecsSinceEpoch() : token.value(QStringLiteral("expires_at")).toInteger();
+    credentials.clientId = field(QStringLiteral("client_id"));
+    if (credentials.clientId.isEmpty()) {
+        credentials.clientId = OAuthCredentialReader::extractClientFromIdToken(field(QStringLiteral("id_token")));
+    }
+    credentials.clientSecret = field(QStringLiteral("client_secret"));
+    return credentials;
 }
 
 AntigravitySwitcher::AntigravitySwitcher(QuotaStore &store, std::unique_ptr<AntigravityBackend> backend)
@@ -341,8 +375,7 @@ AntigravitySwitcher::Result AntigravitySwitcher::activate(const QStringList &ema
             continue;
         }
         target = parseSession(selected);
-        if (target.valid() && target.key(address) == profile->providerAccountId &&
-            (target.email.isEmpty() || target.email.compare(address, Qt::CaseInsensitive) == 0)) {
+        if (target.matches(*profile)) {
             email = address;
             break;
         }

@@ -15,7 +15,6 @@
 #include <QTimer>
 #include <QNetworkRequest>
 #include <QNetworkReply>
-#include <QUrlQuery>
 #include <atomic>
 
 #ifdef Q_OS_WIN
@@ -470,21 +469,25 @@ QByteArray OAuthCredentialReader::decryptSecretIfProtected(const QByteArray &pay
     return bytes;
 }
 
-QString OAuthCredentialReader::extractEmailFromIdToken(const QString &jwt)
+static QJsonObject idTokenClaims(const QString &jwt)
 {
     const auto parts = jwt.split(QLatin1Char('.'));
     if (parts.size() < 2) {
-        return QString();
+        return {};
     }
+    return QJsonDocument::fromJson(QByteArray::fromBase64(parts[1].toUtf8(), QByteArray::Base64UrlEncoding)).object();
+}
 
-    const QByteArray payloadBytes = QByteArray::fromBase64(parts[1].toUtf8(), QByteArray::Base64UrlEncoding);
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(payloadBytes, &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        return QString();
-    }
+QString OAuthCredentialReader::extractEmailFromIdToken(const QString &jwt)
+{
+    return idTokenClaims(jwt).value(QStringLiteral("email")).toString().trimmed();
+}
 
-    return doc.object().value(QStringLiteral("email")).toString().trimmed();
+QString OAuthCredentialReader::extractClientFromIdToken(const QString &jwt)
+{
+    const auto claims = idTokenClaims(jwt);
+    const auto client = claims.value(QStringLiteral("azp")).toString();
+    return client.isEmpty() ? claims.value(QStringLiteral("aud")).toString() : client;
 }
 
 ExtractedOAuthCredentials OAuthCredentialReader::readCredentialsFromUserDir(const QString &agUserDir)
@@ -631,6 +634,25 @@ ExtractedOAuthCredentials OAuthCredentialReader::readCredentialsFromCliHome(cons
     return creds;
 }
 
+QNetworkReply *OAuthCredentialReader::requestTokenRefresh(QNetworkAccessManager &manager,
+                                                            const QString &refreshToken,
+                                                            const QString &clientId,
+                                                            const QString &clientSecret)
+{
+    QNetworkRequest request(QUrl(QStringLiteral("https://oauth2.googleapis.com/token")));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+    const QString activeClientId = clientId.isEmpty()
+        ? QStringLiteral("764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com")
+        : clientId;
+    QByteArray form = "grant_type=refresh_token&refresh_token=" + QUrl::toPercentEncoding(refreshToken)
+                    + "&client_id=" + QUrl::toPercentEncoding(activeClientId);
+    if (!clientSecret.isEmpty()) {
+        form += "&client_secret=" + QUrl::toPercentEncoding(clientSecret);
+    }
+    return manager.post(request, form);
+}
+
 QString OAuthCredentialReader::exchangeRefreshToken(QNetworkAccessManager *manager,
                                                     const QString &refreshToken,
                                                     const QString &clientId,
@@ -653,23 +675,7 @@ QString OAuthCredentialReader::exchangeRefreshToken(QNetworkAccessManager *manag
         return QString();
     }
 
-    QUrl url(QStringLiteral("https://oauth2.googleapis.com/token"));
-    QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
-
-    const QString activeClientId = !clientId.isEmpty()
-        ? clientId
-        : QStringLiteral("764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com");
-
-    QUrlQuery postData;
-    postData.addQueryItem(QStringLiteral("grant_type"), QStringLiteral("refresh_token"));
-    postData.addQueryItem(QStringLiteral("refresh_token"), refreshToken);
-    postData.addQueryItem(QStringLiteral("client_id"), activeClientId);
-    if (!clientSecret.isEmpty()) {
-        postData.addQueryItem(QStringLiteral("client_secret"), clientSecret);
-    }
-
-    QNetworkReply *reply = manager->post(request, postData.toString(QUrl::FullyEncoded).toUtf8());
+    QNetworkReply *reply = requestTokenRefresh(*manager, refreshToken, clientId, clientSecret);
 
     QEventLoop loop;
     QTimer timer;

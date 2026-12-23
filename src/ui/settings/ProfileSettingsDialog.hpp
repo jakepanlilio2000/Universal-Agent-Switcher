@@ -105,6 +105,7 @@ private:
     QCheckBox *m_forceRestartCodexDesktop{nullptr};
     QSpinBox *m_switchPercent{nullptr};
     QCheckBox *m_autoSwitchAntigravity{nullptr};
+    QCheckBox *m_refreshSavedAntigravity{nullptr};
     QSpinBox *m_antigravitySwitchPercent{nullptr};
     QSpinBox *m_refreshSeconds{nullptr};
     QComboBox *m_preferredSurfaceCombo{nullptr};

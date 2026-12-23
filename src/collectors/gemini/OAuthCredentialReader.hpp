@@ -37,6 +37,11 @@ public:
     static QByteArray decryptSecretIfProtected(const QByteArray &payload,
                                                const QByteArray &masterKey = QByteArray());
     static QString extractEmailFromIdToken(const QString &jwt);
+    static QString extractClientFromIdToken(const QString &jwt);
+    static QNetworkReply *requestTokenRefresh(QNetworkAccessManager &manager,
+                                              const QString &refreshToken,
+                                              const QString &clientId,
+                                              const QString &clientSecret);
 
     static ExtractedOAuthCredentials readCredentialsFromUserDir(const QString &agUserDir);
     static ExtractedOAuthCredentials readCredentialsFromCliHome(const QString &geminiCliHome);

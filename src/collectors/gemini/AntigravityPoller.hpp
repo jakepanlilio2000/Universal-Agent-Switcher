@@ -18,7 +18,8 @@
 #include <memory>
 #include <optional>
 #include "core/QuotaStore.hpp"
-#include "collectors/gemini/OAuthCredentialReader.hpp"
+
+class AntigravityQuotaClient;
 
 struct QuotaModelItem {
     QString modelGroup;
@@ -197,18 +198,14 @@ private:
                            QByteArray &responseBody,
                            int timeoutMs = 1500,
                            int *outHttpStatus = nullptr);
-    void launchCloudCodeRequest(const QString &accountEmail,
-                                const QString &accessToken,
-                                const QString &urlString,
-                                bool allowSummaryFallback);
 
     std::shared_ptr<QuotaStore> m_store;
     std::shared_ptr<LiveSessionRegistry> m_liveRegistry;
-    OAuthCredentialReader m_oauthReader;
     QTimer *m_localPollTimer{nullptr};
     QTimer *m_backgroundPollTimer{nullptr};
     QTimer *m_remoteSshPollTimer{nullptr};
     std::unique_ptr<QNetworkAccessManager> m_networkManager;
+    std::unique_ptr<AntigravityQuotaClient> m_quotaClient;
     QHash<uint32_t, CachedSidecarEndpoint> m_sidecarCache;
     QSet<QString> m_activeLocalEmails;
     QSet<QString> m_activeRemoteEmails;
@@ -220,7 +217,6 @@ private:
     std::vector<SshRemoteTarget> m_autoDetectedSshTargets;
     QSet<QString> m_inflightSshTargets;
     QHash<QString, int64_t> m_sshBackoffUntilEpoch;
-    QSet<QString> m_inflightBackgroundEmails;
     QStringList m_pendingProfileDirs;
     bool m_localPollInProgress{false};
     bool m_backgroundPollInProgress{false};

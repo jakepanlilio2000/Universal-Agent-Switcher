@@ -1,6 +1,8 @@
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
+#include "collectors/gemini/AntigravityQuotaClient.hpp"
+#include <cstring>
 #include "collectors/resets/ResetTracker.hpp"
 #include "core/QuotaPreferences.hpp"
 #include "core/timezone_reset.h"
@@ -36,11 +38,15 @@ public:
     mutable bool failNextRead{false};
     mutable std::function<void()> onPrepare;
     mutable int preparations{0};
+    mutable int reads{0};
+    mutable int activeReads{0};
     mutable uint32_t expectedPid{0};
     mutable QList<AntigravitySurface> reopened;
 
     bool read(const QString &key, QByteArray &data) const override
     {
+        ++reads;
+        activeReads += key.isEmpty();
         if (key.isEmpty() && std::exchange(failNextRead, false)) {
             return false;
         }
@@ -81,6 +87,61 @@ public:
         return canClose;
     }
     void reopen(AntigravitySurface surface) const override { reopened.append(surface); }
+};
+
+class FakeReply final : public QNetworkReply {
+public:
+    FakeReply(const QNetworkRequest &request, QByteArray posted, QObject *parent)
+        : QNetworkReply(parent), form(std::move(posted))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    }
+
+    void respond(int status, QByteArray body)
+    {
+        data = std::move(body);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        if (status >= 400) {
+            setError(QNetworkReply::ContentAccessDenied, "fixture");
+        }
+        setFinished(true);
+        emit finished();
+    }
+    void abort() override
+    {
+        if (!isFinished()) {
+            setError(QNetworkReply::OperationCanceledError, "cancelled");
+            respond(0, {});
+        }
+    }
+    qint64 bytesAvailable() const override { return data.size() + QNetworkReply::bytesAvailable(); }
+    qint64 readData(char *out, qint64 max) override
+    {
+        if (data.isEmpty()) {
+            return -1;
+        }
+        const auto n = std::min<qint64>(data.size(), max);
+        std::memcpy(out, data.constData(), n);
+        data.remove(0, n);
+        return n;
+    }
+
+    QByteArray form;
+    QByteArray data;
+};
+
+class FakeGoogle final : public QNetworkAccessManager {
+public:
+    QList<FakeReply *> requests;
+
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *body) override
+    {
+        auto *reply = new FakeReply(request, body ? body->readAll() : QByteArray(), this);
+        requests.append(reply);
+        return reply;
+    }
 };
 
 QByteArray signIn(const QString &name, bool withId = true)
@@ -239,6 +300,188 @@ private slots:
                  qPrintable(error));
         QCOMPARE(CodexUsageClient::readActiveAuth().accountId, "next");
         QVERIFY(QFile::exists(QDir(current.agUserDir).filePath("auth.json")));
+    }
+
+    void refreshSavedAccounts()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("test.db"));
+        auto source = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *saved = source.get();
+        AntigravitySwitcher switcher(store, std::move(source));
+        QSignalSpy savedSignals(&switcher, &AntigravitySwitcher::saved);
+        for (const auto &name : {"a", "b", "c"}) {
+            saved->entries[{}] = signIn(name);
+            switcher.saveCurrent({});
+            QTRY_COMPARE(savedSignals.size(), 1);
+            savedSignals.clear();
+        }
+        auto backend = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *vault = backend.get();
+        vault->entries = saved->entries;
+        const auto original = vault->entries;
+        FakeGoogle network;
+        QSet<QString> live{"c@example.com"};
+        AntigravityQuotaClient client(store, network, [&](const QString &email) { return live.contains(email); },
+                                      std::move(backend));
+        auto refresh = [&] { client.refresh(store.load_snapshots()); };
+        auto preferences = QuotaPreferences::load(store);
+        QVERIFY(!preferences.refreshSavedAntigravity);
+        refresh();
+        QCOMPARE(network.requests.size(), 0);
+        QCOMPARE(vault->reads, 0);
+        preferences.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", preferences.serialized()));
+        refresh();
+        refresh();
+        QCOMPARE(network.requests.size(), 2);
+        QCOMPARE(vault->reads, 2);
+        QCOMPARE(vault->activeReads, 0);
+        for (auto *reply : network.requests) {
+            QCOMPARE(reply->url().toString(), "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary");
+            QCOMPARE(reply->request().attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                     int(QNetworkRequest::ManualRedirectPolicy));
+            QVERIFY(!reply->form.contains("dummy-"));
+        }
+        auto *a = network.requests[0];
+        auto *b = network.requests[1];
+        if (a->request().rawHeader("Authorization") == "Bearer dummy-access-b") {
+            std::swap(a, b);
+        }
+        QCOMPARE(a->request().rawHeader("Authorization"), "Bearer dummy-access-a");
+        QCOMPARE(b->request().rawHeader("Authorization"), "Bearer dummy-access-b");
+        const QByteArray low = R"({"quotas":[{"modelGroup":"Gemini","remainingPercent":12}]})";
+        const QByteArray high = R"({"groups":[{"displayName":"Gemini","buckets":[
+            {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.82},
+            {"bucketId":"gemini-weekly","window":"7d","remainingFraction":0.44}]}]})";
+        b->respond(200, high);
+        a->respond(200, low);
+        const auto profiles = store.load_snapshots();
+        for (const auto &profile : profiles) {
+            if (profile.accountEmail == "c@example.com") {
+                QVERIFY(!profile.geminiFiveHour.hasData);
+                continue;
+            }
+            QCOMPARE(profile.syncState, "background");
+            QVERIFY(profile.geminiFiveHour.hasData);
+            QCOMPARE(profile.geminiFiveHour.remainingFraction, profile.accountEmail == "a@example.com" ? 0.12 : 0.82);
+            if (profile.accountEmail == "b@example.com") {
+                QVERIFY(profile.geminiWeekly.hasData);
+                QCOMPARE(profile.geminiWeekly.remainingFraction, 0.44);
+            }
+            QVERIFY(profile.lastSyncedEpoch > 0);
+        }
+        // An older response cannot overwrite a newly live session or a removed profile.
+        network.requests.clear();
+        refresh();
+        QCOMPARE(network.requests.size(), 2);
+        live.insert("a@example.com");
+        QVERIFY(store.delete_profile("b@example.com"));
+        for (auto *reply : network.requests) {
+            reply->respond(200, high);
+        }
+        for (const auto &profile : store.load_snapshots()) {
+            QVERIFY(profile.accountEmail != "b@example.com");
+            if (profile.accountEmail == "a@example.com") {
+                QCOMPARE(profile.geminiFiveHour.remainingFraction, 0.12);
+            }
+        }
+        // Rate limits only delay the affected account. Stopping cancels other requests.
+        live.clear();
+        network.requests.clear();
+        refresh();
+        QCOMPARE(network.requests.size(), 2);
+        auto *limited = network.requests.takeFirst();
+        const auto auth = limited->request().rawHeader("Authorization");
+        limited->respond(429, {});
+        network.requests.takeFirst()->respond(200, low);
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        auto *pending = network.requests.takeFirst();
+        QVERIFY(pending->request().rawHeader("Authorization") != auth);
+        client.stop();
+        QVERIFY(pending->isFinished());
+        QCOMPARE(vault->entries, original);
+        QCOMPARE(vault->preparations, 0);
+        QCOMPARE(vault->activeReads, 0);
+        QVERIFY(!QFileInfo::exists(vault->directory));
+    }
+
+    void refreshSavedAccess()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("test.db"));
+        QuotaPreferences preferences;
+        preferences.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", preferences.serialized()));
+        auto source = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *saved = source.get();
+        AntigravitySwitcher switcher(store, std::move(source));
+        QSignalSpy savedSignals(&switcher, &AntigravitySwitcher::saved);
+        auto expired = signIn("a");
+        expired.replace("2030-", "2000-");
+        expired.replace("dummy-refresh-a", "dummy+refresh&a");
+        expired.replace("\"auth_method\"", "\"client_id\":\"dummy-client\",\"auth_method\"");
+        saved->entries[{}] = expired;
+        switcher.saveCurrent("a@example.com");
+        QTRY_COMPARE(savedSignals.size(), 1);
+        auto backend = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *vault = backend.get();
+        vault->entries = saved->entries;
+        FakeGoogle network;
+        AntigravityQuotaClient client(store, network, [](const QString &) { return false; }, std::move(backend));
+        auto refresh = [&] { client.refresh(store.load_snapshots()); };
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        auto *exchange = network.requests.takeFirst();
+        QCOMPARE(exchange->url().toString(), "https://oauth2.googleapis.com/token");
+        QVERIFY(exchange->form.contains("refresh_token=dummy%2Brefresh%26a"));
+        QVERIFY(exchange->form.contains("client_id=dummy-client"));
+        QVERIFY(!exchange->request().hasRawHeader("Authorization"));
+        exchange->respond(200, R"({"access_token":"renewed","expires_in":3600})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *quota = network.requests.takeFirst();
+        QCOMPARE(quota->request().rawHeader("Authorization"), "Bearer renewed");
+        quota->respond(200, R"({"groups":[{"displayName":"Gemini","buckets":[]}]})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *fallback = network.requests.takeFirst();
+        QVERIFY(fallback->url().path().endsWith(":retrieveUserQuota"));
+        fallback->respond(200, R"({"quotas":[{"modelGroup":"Gemini","remainingPercent":72}]})");
+        QCOMPARE(store.load_snapshots().front().geminiFiveHour.remainingFraction, 0.72);
+
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        auto *cached = network.requests.takeFirst();
+        QCOMPARE(cached->request().rawHeader("Authorization"), "Bearer renewed");
+        cached->respond(401, {});
+        QCOMPARE(network.requests.size(), 1);
+        auto *retry = network.requests.takeFirst();
+        QCOMPARE(retry->url().host(), "oauth2.googleapis.com");
+        retry->respond(400, R"({"error":"invalid_grant","error_description":"private details"})");
+        QCOMPARE(network.requests.size(), 0);
+        const auto failed = store.load_snapshots().front();
+        QCOMPARE(failed.syncState, "sign_in_required");
+        QVERIFY(!failed.syncError.contains("private details"));
+        QCOMPARE(failed.geminiFiveHour.remainingFraction, 0.72);
+        QCOMPARE(vault->entries, saved->entries);
+        QCOMPARE(vault->activeReads, 0);
+        refresh();
+        QCOMPARE(network.requests.size(), 0);
+        client.stop();
+        const auto key = failed.providerAccountId;
+        vault->entries[key] = signIn("wrong");
+        refresh();
+        QCOMPARE(network.requests.size(), 0);
+        vault->entries[key] = expired;
+        refresh();
+        QCOMPARE(network.requests.size(), 1);
+        preferences.refreshSavedAntigravity = false;
+        QVERIFY(store.set_setting("quota_preferences", preferences.serialized()));
+        network.requests.takeFirst()->respond(200, R"({"access_token":"late","expires_in":3600})");
+        QCOMPARE(network.requests.size(), 0);
+        QCOMPARE(vault->activeReads, 0);
     }
 
     void antigravityPercentages()

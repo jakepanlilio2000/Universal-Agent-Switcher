@@ -1,4 +1,5 @@
 #include "collectors/gemini/AntigravityPoller.hpp"
+#include "collectors/gemini/AntigravityQuotaClient.hpp"
 #include "core/QuotaPreferences.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
@@ -867,6 +868,9 @@ void parseGroupsArray(const QJsonArray &groupsArr, int64_t nowEpoch, std::vector
                 QString resetIso;
                 bool hasFields = false;
                 extractFractionAndReset(bObj, fraction, resetIso, hasFields);
+                if (!hasFields) {
+                    continue;
+                }
 
                 const QString rawWin = extractExplicitWindowString(bObj);
                 const QString win = QuotaStore::normalize_window(rawWin, resetIso, nowEpoch);
@@ -902,7 +906,7 @@ void parseGroupsArray(const QJsonArray &groupsArr, int64_t nowEpoch, std::vector
         }
 
         if (!parsedBuckets) {
-            appendQuotaEntriesForObject(groupObj, QString(), groupPool, nowEpoch, false, out);
+            appendQuotaEntriesForObject(groupObj, QString(), groupPool, nowEpoch, true, out);
         }
     }
 }
@@ -1900,6 +1904,9 @@ void AntigravityPollerWorker::stop()
         proc->deleteLater();
     }
     m_inflightSshTargets.clear();
+    if (m_quotaClient) {
+        m_quotaClient->stop();
+    }
 }
 
 void AntigravityPollerWorker::poll_now()
@@ -2469,73 +2476,14 @@ void AntigravityPollerWorker::performBackgroundPoll()
         m_networkManager = std::make_unique<QNetworkAccessManager>(this);
     }
 
-    const auto snapshots = m_store->load_snapshots();
-    for (const auto &snap : snapshots) {
-        if (snap.isCodex()) {
-            continue;
-        }
-        const QString emailLower = snap.accountEmail.toLower();
-        if (m_activeLocalEmails.contains(emailLower) ||
-            m_activeRemoteEmails.contains(emailLower) ||
-            m_inflightBackgroundEmails.contains(emailLower)) {
-            continue;
-        }
-
-        if (snap.agUserDir.isEmpty() && snap.geminiCliHome.isEmpty()) {
-            if (snap.hasAntigravitySignIn()) {
-                // The desktop manages this sign-in. Quotas arrive from its live session.
-                if (snap.syncState == QStringLiteral("sign_in_required")) {
-                    m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("idle"), 0, QString());
-                    emit quotas_updated();
-                }
-                continue;
-            }
-            const QString msg = QStringLiteral("Configure folder or sign in");
-            if (snap.syncState != QStringLiteral("sign_in_required") || snap.syncError != msg) {
-                m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, msg);
-                emit quotas_updated();
-            }
-            continue;
-        }
-
-        const auto tokenResult = m_oauthReader.getAccessToken(snap.agUserDir, snap.geminiCliHome, snap.accountEmail);
-        if (tokenResult.requiresSignIn) {
-            if (snap.agHasData && snap.lastSyncedEpoch > 0) {
-                if (snap.syncState != QStringLiteral("idle") || !snap.syncError.isEmpty()) {
-                    m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("idle"), 0, QString());
-                    emit quotas_updated();
-                }
-            } else {
-                const QString msg = tokenResult.errorMessage.isEmpty()
-                    ? QStringLiteral("Sign in required")
-                    : tokenResult.errorMessage;
-                if (snap.syncState != QStringLiteral("sign_in_required") || snap.syncError != msg) {
-                    m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("sign_in_required"), 0, msg);
-                    emit quotas_updated();
-                }
-            }
-            continue;
-        }
-
-        if (!tokenResult.isSuccess || tokenResult.accessToken.isEmpty()) {
-            const QString msg = tokenResult.errorMessage.isEmpty()
-                ? QStringLiteral("Could not refresh access")
-                : tokenResult.errorMessage;
-            if (snap.syncState != QStringLiteral("sync_error") || snap.syncError != msg) {
-                m_store->set_profile_sync_status(snap.accountEmail, QStringLiteral("sync_error"), 0, msg);
-                emit quotas_updated();
-            }
-            continue;
-        }
-
-        m_inflightBackgroundEmails.insert(emailLower);
-        launchCloudCodeRequest(
-            snap.accountEmail,
-            tokenResult.accessToken,
-            QStringLiteral("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"),
-            true
-        );
+    if (!m_quotaClient) {
+        m_quotaClient = std::make_unique<AntigravityQuotaClient>(*m_store, *m_networkManager, [this](const QString &email) {
+            const auto lower = email.toLower();
+            return !m_running || m_activeLocalEmails.contains(lower) || m_activeRemoteEmails.contains(lower);
+        });
+        connect(m_quotaClient.get(), &AntigravityQuotaClient::quotasUpdated, this, &AntigravityPollerWorker::quotas_updated);
     }
+    m_quotaClient->refresh(m_store->load_snapshots());
 
     const bool forceCodex = m_forceCodexPollNow;
     m_forceCodexPollNow = false;
@@ -2563,117 +2511,6 @@ void AntigravityPollerWorker::performBackgroundPoll()
     if (m_running && m_pendingBackgroundPoll) {
         QTimer::singleShot(0, this, &AntigravityPollerWorker::performBackgroundPoll);
     }
-}
-
-void AntigravityPollerWorker::launchCloudCodeRequest(const QString &accountEmail,
-                                                     const QString &accessToken,
-                                                     const QString &urlString,
-                                                     bool allowSummaryFallback)
-{
-    if (!m_networkManager) {
-        m_networkManager = std::make_unique<QNetworkAccessManager>(this);
-    }
-
-    const QUrl url(urlString);
-    QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("GeminiQuotaTray/1.0"));
-    request.setRawHeader("Authorization", QStringLiteral("Bearer %1").arg(accessToken).toUtf8());
-
-    QNetworkReply *reply = m_networkManager->post(request, QByteArray("{}"));
-    QTimer *timeoutTimer = new QTimer(reply);
-    timeoutTimer->setSingleShot(true);
-    connect(timeoutTimer, &QTimer::timeout, reply, &QNetworkReply::abort);
-    timeoutTimer->start(5000);
-
-    connect(reply, &QNetworkReply::finished, this, [this, reply, timeoutTimer, accountEmail, accessToken, urlString, allowSummaryFallback]() {
-        timeoutTimer->stop();
-        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QNetworkReply::NetworkError netErr = reply->error();
-        const QString errStr = reply->errorString();
-        const QByteArray responseBody = reply->readAll();
-        reply->deleteLater();
-
-        const QString emailLower = accountEmail.toLower();
-
-        if (netErr == QNetworkReply::NoError) {
-            const auto quotas = AntigravityParser::parseQuotaSummary(responseBody);
-            maybeWriteSchemaDebugLog(urlString, responseBody, quotas, statusCode);
-            if (allowSummaryFallback && quotas.empty()) {
-                launchCloudCodeRequest(
-                    accountEmail,
-                    accessToken,
-                    QStringLiteral("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"),
-                    false
-                );
-                return;
-            }
-            const QString tier = AntigravityParser::parsePlanTier(responseBody);
-            if (m_store) {
-                if (!tier.isEmpty()) {
-                    m_store->set_profile_detected_tier(accountEmail, tier);
-                }
-                if (!quotas.empty()) {
-                    const int64_t nowEpoch = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
-                    std::vector<AntigravityQuotaRecord> records;
-                    records.reserve(quotas.size());
-                    for (const auto &q : quotas) {
-                        records.push_back({
-                            accountEmail,
-                            q.modelGroup,
-                            q.windowType,
-                            q.poolGroup,
-                            q.remainingFraction,
-                            q.resetTimeIso,
-                            nowEpoch
-                        });
-                    }
-                    m_store->replace_antigravity_quotas(accountEmail, records);
-                    m_store->set_profile_sync_status(accountEmail, QStringLiteral("background"), nowEpoch, QString());
-                } else {
-                    m_store->set_profile_sync_status(accountEmail, QStringLiteral("sync_error"), 0, QStringLiteral("No quota data returned"));
-                }
-            }
-            m_inflightBackgroundEmails.remove(emailLower);
-            emit quotas_updated();
-            return;
-        }
-
-        if (allowSummaryFallback && (statusCode == 404 || statusCode == 400)) {
-            launchCloudCodeRequest(
-                accountEmail,
-                accessToken,
-                QStringLiteral("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"),
-                false
-            );
-            return;
-        }
-
-        if (m_store) {
-            if (statusCode == 401 || statusCode == 403) {
-                bool hasCachedData = false;
-                const auto snaps = m_store->load_snapshots();
-                for (const auto &snap : snaps) {
-                    if (snap.accountEmail.compare(accountEmail, Qt::CaseInsensitive) == 0) {
-                        hasCachedData = snap.agHasData && snap.lastSyncedEpoch > 0;
-                        break;
-                    }
-                }
-                if (hasCachedData) {
-                    m_store->set_profile_sync_status(accountEmail, QStringLiteral("idle"), 0, QString());
-                } else {
-                    m_store->set_profile_sync_status(accountEmail, QStringLiteral("sign_in_required"), 0, QStringLiteral("Session expired"));
-                }
-            } else {
-                const QString msg = errStr.isEmpty()
-                    ? QStringLiteral("Request failed (HTTP %1)").arg(statusCode)
-                    : errStr;
-                m_store->set_profile_sync_status(accountEmail, QStringLiteral("sync_error"), 0, msg);
-            }
-        }
-        m_inflightBackgroundEmails.remove(emailLower);
-        emit quotas_updated();
-    });
 }
 
 std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()

@@ -101,7 +101,15 @@ The App, modern IDE and initialized Google `agy` CLI [share a sign-in](https://g
 
 Save and Switch run locally. The switcher keeps each saved sign-in in Windows Credential Manager under your user account and stores a reference in the profile database. Switch updates the shared Antigravity credential and the native session file only if the `~/.gemini/antigravity-cli` directory already exists. Removing a saved profile removes the switcher's copy. You remain signed in to the active client.
 
-The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. It sends no tokens for verification. Antigravity handles renewal. If the client asks you to sign in again, do so and save the updated sign-in. The switcher won't replace an unsaved active account, so save that one first. Quota tracking continues to use the live client or configured profile folder.
+The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. The Save and Switch actions send no tokens for verification. Antigravity handles its own session renewal. If the client asks you to sign in again, do so and save the updated sign-in. The switcher won't replace an unsaved active account, so save that one first. By default, quota tracking uses the live client or configured profile folder.
+
+### Background quota refresh for saved Antigravity accounts on Windows
+
+Turn on **Settings → General → Antigravity switching → Refresh all saved Antigravity quotas in the background** and save your settings. This is an independent opt-in. You can leave automatic switching off.
+
+The switcher checks saved accounts when you enable the option, on startup, after saving a sign-in and at the **Background refresh** interval. Use **Refresh** for an immediate check. Accounts already reporting live quota keep their live readings. Inactive cards show **Background** and the age of the last successful refresh.
+
+This option lets the switcher use each saved sign-in with Google's quota service and request renewed access from Google when needed. Renewed access tokens stay in memory. Quota checks leave your current desktop, IDE and CLI sign-ins unchanged and never open or close a client. If Google rejects a saved sign-in, the card keeps its last quota reading and shows the error. Sign in to that account and save it again to reconnect it. Rate limits and failures affect only the account being checked.
 
 ### Automatic Antigravity switching on Windows
 
@@ -109,7 +117,7 @@ Save at least two Antigravity sign-ins, then enable **Settings → General → A
 
 A fresh Gemini reading from the local App or a shared-sign-in IDE triggers a switch at or below the threshold, or when the 7-day balance reaches zero. Keep your work saved. Automatic switching can restart both clients and updates the initialized `agy` session. It never force quits. VS Code and remote SSH sessions cannot trigger a switch.
 
-The switcher chooses the saved account with the most 5-hour quota above the threshold, skipping unavailable sign-ins, failed syncs and exhausted 7-day balances. Inactive accounts can use their last known quota until the reported reset, for at most the length of that window. Readings without a reset time expire after two background refresh intervals. Open each account once to collect quota data. If no eligible account is available, the current account stays active.
+The switcher chooses the saved account with the most 5-hour quota above the threshold, skipping unavailable sign-ins, failed syncs and exhausted 7-day balances. Inactive accounts can use their last known quota until the reported reset, for at most the length of that window. Readings without a reset time expire after two background refresh intervals. Enable background refresh to keep saved account balances up to date without opening each account. If no eligible account is available, the current account stays active.
 
 ### Public reset trackers
 
@@ -128,7 +136,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ~~~
 
-For the regression tests, install the Qt Test component, add `-DBUILD_TESTING=ON` to the configure command and build again. With the Qt runtime and SQLite plugin available, run `ctest --test-dir build -C Release --output-on-failure`. The tests use temporary profiles, a simulated credential store and fake sign-ins.
+For the regression tests, install the Qt Test component, add `-DBUILD_TESTING=ON` to the configure command and build again. With the Qt runtime and SQLite plugin available, run `ctest --test-dir build -C Release --output-on-failure`. The tests use temporary profiles, a simulated credential store, fake sign-ins and mock Google responses.
 
 On Linux, run `./build/UniversalAgentSwitcher`. With Qt 6.7 or newer, `cmake --install build --config Release --prefix dist` stages a Linux or macOS package.
 

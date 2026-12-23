@@ -20,6 +20,7 @@ struct QuotaPreferences {
     bool restartOnAutoSwitch{false};
     bool autoSwitchAntigravity{false};
     int antigravitySwitchPercent{10};
+    bool refreshSavedAntigravity{false};
 
     static QuotaPreferences load(const QuotaStore &store)
     {
@@ -36,7 +37,8 @@ struct QuotaPreferences {
             settings.value(QStringLiteral("forceRestartCodexDesktop")).toBool(),
             settings.value(QStringLiteral("restartOnAutoSwitch")).toBool(),
             settings.value(QStringLiteral("autoSwitchAntigravity")).toBool(),
-            std::clamp(settings.value(QStringLiteral("antigravitySwitchPercent")).toInt(10), 0, maxSwitchPercent)
+            std::clamp(settings.value(QStringLiteral("antigravitySwitchPercent")).toInt(10), 0, maxSwitchPercent),
+            settings.value(QStringLiteral("refreshSavedAntigravity")).toBool()
         };
     }
 
@@ -51,7 +53,8 @@ struct QuotaPreferences {
             {QStringLiteral("forceRestartCodexDesktop"), forceRestartCodexDesktop},
             {QStringLiteral("restartOnAutoSwitch"), restartOnAutoSwitch},
             {QStringLiteral("autoSwitchAntigravity"), autoSwitchAntigravity},
-            {QStringLiteral("antigravitySwitchPercent"), antigravitySwitchPercent}
+            {QStringLiteral("antigravitySwitchPercent"), antigravitySwitchPercent},
+            {QStringLiteral("refreshSavedAntigravity"), refreshSavedAntigravity}
         };
         return QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact));
     }

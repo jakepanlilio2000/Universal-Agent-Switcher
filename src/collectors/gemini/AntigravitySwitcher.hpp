@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/IdeLauncher.hpp"
+#include "collectors/gemini/OAuthCredentialReader.hpp"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -17,6 +18,7 @@ public:
     virtual ~AntigravityBackend() = default;
     virtual bool read(const QString &key, QByteArray &data) const;
     virtual bool write(const QString &key, const QByteArray &data) const;
+    std::optional<ExtractedOAuthCredentials> savedCredentials(const ProfileSnapshot &profile) const;
     virtual QString cliDirectory() const;
     virtual bool prepare(AntigravitySurface target, uint32_t expectedHostPid,
                          QList<AntigravitySurface> &closed, QString &error) const;

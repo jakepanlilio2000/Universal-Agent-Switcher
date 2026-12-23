@@ -237,6 +237,13 @@ void ProfileSettingsDialog::setupUi()
 
 #ifdef Q_OS_WIN
     auto *antigravity = addSection(general, QStringLiteral("Antigravity switching"));
+    m_refreshSavedAntigravity = new QCheckBox(QStringLiteral("Refresh all saved Antigravity quotas in the background"));
+    antigravity->addWidget(m_refreshSavedAntigravity);
+    auto *refreshHint = new QLabel(QStringLiteral(
+        "Use saved sign-ins to check quota with Google at the background refresh interval. "
+        "Google may renew access for inactive accounts. Checking quota leaves your open apps and active account unchanged."));
+    refreshHint->setWordWrap(true);
+    antigravity->addWidget(refreshHint);
     m_autoSwitchAntigravity = new QCheckBox(QStringLiteral("Automatically switch saved Antigravity accounts"));
     antigravity->addWidget(m_autoSwitchAntigravity);
     m_antigravitySwitchPercent = thresholdBox(m_autoSwitchAntigravity);
@@ -937,6 +944,7 @@ void ProfileSettingsDialog::loadPreferences()
     m_switchPercent->setEnabled(preferences.autoSwitchCodex);
     m_switchPercent->setValue(preferences.switchPercent);
 #ifdef Q_OS_WIN
+    m_refreshSavedAntigravity->setChecked(preferences.refreshSavedAntigravity);
     m_autoSwitchAntigravity->setChecked(preferences.autoSwitchAntigravity);
     m_antigravitySwitchPercent->setEnabled(preferences.autoSwitchAntigravity);
     m_antigravitySwitchPercent->setValue(preferences.antigravitySwitchPercent);
@@ -1087,6 +1095,7 @@ void ProfileSettingsDialog::saveAndClose()
         quota.forceRestartCodexDesktop = m_forceRestartCodexDesktop->isChecked();
         quota.restartOnAutoSwitch = m_restartOnAutoSwitch->isChecked();
 #ifdef Q_OS_WIN
+        quota.refreshSavedAntigravity = m_refreshSavedAntigravity->isChecked();
         quota.autoSwitchAntigravity = m_autoSwitchAntigravity->isChecked();
         quota.antigravitySwitchPercent = m_antigravitySwitchPercent->value();
 #endif
