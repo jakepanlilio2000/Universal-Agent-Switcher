@@ -413,7 +413,11 @@ CodexAuthSnapshot CodexParser::parseAuthJsonBytes(const QByteArray &bytes,
 
     const QJsonObject root = doc.object();
     out.authMode = root.value(QStringLiteral("auth_mode")).toString().trimmed();
-    const auto refreshedAt = QDateTime::fromString(root.value(QStringLiteral("last_refresh")).toString(), Qt::ISODateWithMs);
+    const QString lastRefreshStr = root.value(QStringLiteral("last_refresh")).toString().trimmed();
+    QDateTime refreshedAt = QDateTime::fromString(lastRefreshStr, Qt::ISODateWithMs);
+    if (!refreshedAt.isValid()) {
+        refreshedAt = QDateTime::fromString(lastRefreshStr, Qt::ISODate);
+    }
     out.lastRefreshMs = refreshedAt.isValid() ? refreshedAt.toMSecsSinceEpoch() : 0;
 
     const QJsonObject tokens = root.value(QStringLiteral("tokens")).toObject();

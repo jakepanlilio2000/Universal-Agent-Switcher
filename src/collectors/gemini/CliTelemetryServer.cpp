@@ -252,6 +252,9 @@ QString displayTierName(const ProfileSnapshot &snap)
     if (tier == QStringLiteral("ultra")) {
         return QStringLiteral("Ultra");
     }
+    if (tier == QStringLiteral("max")) {
+        return QStringLiteral("Max");
+    }
     if (tier == QStringLiteral("team")) {
         return QStringLiteral("Team");
     }
@@ -285,7 +288,7 @@ std::optional<ProfileSnapshot> ProfileSelector::selectOptimalProfile(const std::
 {
     std::vector<ProfileSnapshot> eligible;
     for (const auto &snap : snapshots) {
-        if (!snap.isCodex() && !snap.geminiCliHome.trimmed().isEmpty() &&
+        if (snap.isGemini() && !snap.geminiCliHome.trimmed().isEmpty() &&
             !snap.hitQuotaWallToday &&
             snap.todayCliRequests < snap.cliDailyCap &&
             !isGeminiPoolExhausted(snap)) {
@@ -327,22 +330,24 @@ QString ProfileSelector::formatStatusTable(const std::vector<ProfileSnapshot> &s
         const QString planStr = displayTierName(snap);
         const QString shortLbl = (snap.label.length() > 19) ? (snap.label.left(17) + QStringLiteral("..")) : snap.label;
         const QString shortMail = (snap.visibleEmail().length() > 27) ? (snap.visibleEmail().left(25) + QStringLiteral("..")) : snap.visibleEmail();
-        if (snap.isCodex()) {
-            const QString codexStr = formatWindowCell(snap.primaryFiveHour(), snap.primaryWeekly());
+        if (snap.isCodex() || snap.isClaude()) {
+            const QString quotaStr = formatWindowCell(snap.primaryFiveHour(), snap.primaryWeekly());
             QString statusStr = QStringLiteral("Available");
             if (snap.lowestRemainingFraction <= 0.0 && snap.agHasData) {
                 statusStr = QStringLiteral("Cooldown");
-            } else if (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required")) {
+            } else if (snap.syncState == QStringLiteral("sign_in_required")) {
                 statusStr = QStringLiteral("Sign In");
             }
-            const QString wsTag = (snap.accountStructure == QStringLiteral("workspace"))
-                ? QStringLiteral("Codex WS")
-                : QStringLiteral("Codex Personal");
+            const QString detailTag = snap.isClaude()
+                ? QStringLiteral("Claude Code")
+                : ((snap.accountStructure == QStringLiteral("workspace"))
+                       ? QStringLiteral("Codex WS")
+                       : QStringLiteral("Codex Personal"));
             stream << QStringLiteral("%1 ").arg(shortLbl, -20)
                    << QStringLiteral("%1 ").arg(planStr, -8)
                    << QStringLiteral("%1 ").arg(shortMail, -28)
-                   << QStringLiteral("%1 ").arg(codexStr, -17)
-                   << QStringLiteral("%1 ").arg(wsTag, -19)
+                   << QStringLiteral("%1 ").arg(quotaStr, -17)
+                   << QStringLiteral("%1 ").arg(detailTag, -19)
                    << QStringLiteral("%1 ").arg(QStringLiteral("--"), -13)
                    << statusStr
                    << QStringLiteral("\n");
@@ -568,7 +573,7 @@ QString CliTelemetryServer::resolveEmailForEvent(const OtlpTelemetryEvent &event
     const auto &email = profile.isEmpty() ? event.accountEmail : profile;
     QString match;
     for (const auto &snap : snapshots) {
-        if (snap.isCodex()) {
+        if (!snap.isGemini()) {
             continue;
         }
         const bool matches = !email.isEmpty()

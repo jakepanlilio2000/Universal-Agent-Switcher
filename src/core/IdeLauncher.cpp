@@ -230,11 +230,25 @@ QString IdeLauncher::findAntigravityAppExecutable()
 {
 #ifdef Q_OS_WIN
     const QString home = QDir::homePath();
-    const QStringList directCandidates = {
-        home + QStringLiteral("/AppData/Local/Programs/antigravity/Antigravity.exe"),
-        QStringLiteral("C:/Program Files/antigravity/Antigravity.exe"),
-        QStringLiteral("C:/Program Files/Antigravity/Antigravity.exe")
-    };
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+    QStringList directCandidates;
+    if (!localAppData.isEmpty()) {
+        directCandidates << localAppData + QStringLiteral("/Programs/antigravity/Antigravity.exe")
+                         << localAppData + QStringLiteral("/Programs/Antigravity/Antigravity.exe");
+    }
+    directCandidates << home + QStringLiteral("/AppData/Local/Programs/antigravity/Antigravity.exe");
+    if (!programFiles.isEmpty()) {
+        directCandidates << programFiles + QStringLiteral("/antigravity/Antigravity.exe")
+                         << programFiles + QStringLiteral("/Antigravity/Antigravity.exe");
+    }
+    if (!programFilesX86.isEmpty()) {
+        directCandidates << programFilesX86 + QStringLiteral("/antigravity/Antigravity.exe")
+                         << programFilesX86 + QStringLiteral("/Antigravity/Antigravity.exe");
+    }
+    directCandidates << QStringLiteral("C:/Program Files/antigravity/Antigravity.exe")
+                     << QStringLiteral("C:/Program Files/Antigravity/Antigravity.exe");
 
     for (const QString &path : directCandidates) {
         if (QFile::exists(path)) {
@@ -243,6 +257,7 @@ QString IdeLauncher::findAntigravityAppExecutable()
     }
 
     static const QStringList pathCandidates = {
+        QStringLiteral("antigravity.exe"),
         QStringLiteral("antigravity.cmd"),
         QStringLiteral("antigravity")
     };
@@ -253,6 +268,17 @@ QString IdeLauncher::findAntigravityAppExecutable()
         }
     }
 #else
+#ifdef Q_OS_MACOS
+    const QStringList macCandidates = {
+        QStringLiteral("/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+        QDir::homePath() + QStringLiteral("/Applications/Antigravity.app/Contents/MacOS/Antigravity")
+    };
+    for (const QString &path : macCandidates) {
+        if (QFileInfo(path).isExecutable()) {
+            return path;
+        }
+    }
+#endif
     const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity"));
     if (!found.isEmpty()) {
         return found;
@@ -266,10 +292,21 @@ QString IdeLauncher::findAntigravityIdeExecutable()
 {
 #ifdef Q_OS_WIN
     const QString home = QDir::homePath();
-    const QStringList directCandidates = {
-        home + QStringLiteral("/AppData/Local/Programs/Antigravity IDE/Antigravity IDE.exe"),
-        QStringLiteral("C:/Program Files/Antigravity IDE/Antigravity IDE.exe")
-    };
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+    QStringList directCandidates;
+    if (!localAppData.isEmpty()) {
+        directCandidates << localAppData + QStringLiteral("/Programs/Antigravity IDE/Antigravity IDE.exe");
+    }
+    directCandidates << home + QStringLiteral("/AppData/Local/Programs/Antigravity IDE/Antigravity IDE.exe");
+    if (!programFiles.isEmpty()) {
+        directCandidates << programFiles + QStringLiteral("/Antigravity IDE/Antigravity IDE.exe");
+    }
+    if (!programFilesX86.isEmpty()) {
+        directCandidates << programFilesX86 + QStringLiteral("/Antigravity IDE/Antigravity IDE.exe");
+    }
+    directCandidates << QStringLiteral("C:/Program Files/Antigravity IDE/Antigravity IDE.exe");
 
     for (const QString &path : directCandidates) {
         if (QFile::exists(path)) {
@@ -278,6 +315,7 @@ QString IdeLauncher::findAntigravityIdeExecutable()
     }
 
     static const QStringList pathCandidates = {
+        QStringLiteral("antigravity-ide.exe"),
         QStringLiteral("antigravity-ide.cmd"),
         QStringLiteral("antigravity-ide")
     };
@@ -288,6 +326,17 @@ QString IdeLauncher::findAntigravityIdeExecutable()
         }
     }
 #else
+#ifdef Q_OS_MACOS
+    const QStringList macCandidates = {
+        QStringLiteral("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"),
+        QDir::homePath() + QStringLiteral("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE")
+    };
+    for (const QString &path : macCandidates) {
+        if (QFileInfo(path).isExecutable()) {
+            return path;
+        }
+    }
+#endif
     const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity-ide"));
     if (!found.isEmpty()) {
         return found;
@@ -819,7 +868,9 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
 
     for (const auto &snap : snapshots) {
         if (!normProviderFilter.isEmpty()) {
-            const QString snapProvider = snap.isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
+            const QString snapProvider = snap.isCodex()
+                ? QStringLiteral("codex")
+                : (snap.isClaude() ? QStringLiteral("claude") : QStringLiteral("gemini"));
             if (snapProvider != normProviderFilter) {
                 continue;
             }
@@ -828,7 +879,7 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
             (snap.geminiWeekly.hasData && snap.geminiWeekly.remainingFraction <= 0.0)) {
             continue;
         }
-        if (snap.needsCodexSignIn() || (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required"))) {
+        if (snap.needsCodexSignIn() || snap.syncState == QStringLiteral("sign_in_required")) {
             continue;
         }
 
@@ -849,6 +900,8 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
         int tierRank = 0;
         const QString tier = snap.effectiveTier();
         if (tier == QStringLiteral("enterprise") || tier == QStringLiteral("ultra")) {
+            tierRank = 5;
+        } else if (tier == QStringLiteral("max")) {
             tierRank = 4;
         } else if (tier == QStringLiteral("team") || tier == QStringLiteral("business") || tier == QStringLiteral("pro")) {
             tierRank = 3;
@@ -1062,14 +1115,37 @@ void IdeLauncher::launchStartupAgents(const QuotaStore &store)
 QString IdeLauncher::findClaudeCliExecutable()
 {
 #ifdef Q_OS_WIN
-    const QString executable = QStringLiteral("claude.exe");
+    const QString localBin = QDir::home().filePath(QStringLiteral(".local/bin"));
+    for (const QString &name : {QStringLiteral("claude.exe"), QStringLiteral("claude.cmd")}) {
+        const QString onPath = QStandardPaths::findExecutable(name);
+        if (!onPath.isEmpty()) {
+            return QDir::toNativeSeparators(onPath);
+        }
+    }
+    const QString localExe = QStandardPaths::findExecutable(QStringLiteral("claude.exe"), {localBin});
+    if (!localExe.isEmpty()) {
+        return QDir::toNativeSeparators(localExe);
+    }
+    const QString appData = qEnvironmentVariable("APPDATA");
+    if (!appData.isEmpty()) {
+        const QString npmCmd = QStandardPaths::findExecutable(
+            QStringLiteral("claude.cmd"), {appData + QStringLiteral("/npm")});
+        if (!npmCmd.isEmpty()) {
+            return QDir::toNativeSeparators(npmCmd);
+        }
+    }
+    return QString();
 #else
-    const QString executable = QStringLiteral("claude");
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("claude"));
+    if (!onPath.isEmpty()) {
+        return onPath;
+    }
+    QStringList locations{QDir::home().filePath(QStringLiteral(".local/bin"))};
+#ifdef Q_OS_MACOS
+    locations << QStringLiteral("/opt/homebrew/bin") << QStringLiteral("/usr/local/bin");
 #endif
-    const QString onPath = QStandardPaths::findExecutable(executable);
-    return onPath.isEmpty()
-        ? QStandardPaths::findExecutable(executable, {QDir::home().filePath(QStringLiteral(".local/bin"))})
-        : onPath;
+    return QStandardPaths::findExecutable(QStringLiteral("claude"), locations);
+#endif
 }
 
 bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringList &arguments,
@@ -1086,8 +1162,16 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
     }
     process.setWorkingDirectory(QDir::homePath());
 #ifdef Q_OS_WIN
-    process.setProgram(executable);
-    process.setArguments(arguments);
+    if (executable.endsWith(QStringLiteral(".cmd"), Qt::CaseInsensitive) ||
+        executable.endsWith(QStringLiteral(".bat"), Qt::CaseInsensitive)) {
+        QStringList cmdArgs;
+        cmdArgs << QStringLiteral("/c") << executable << arguments;
+        process.setProgram(QStringLiteral("cmd.exe"));
+        process.setArguments(cmdArgs);
+    } else {
+        process.setProgram(executable);
+        process.setArguments(arguments);
+    }
     process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
         args->flags &= ~DETACHED_PROCESS;
         args->flags |= CREATE_NEW_CONSOLE;

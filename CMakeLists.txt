@@ -150,6 +150,10 @@ target_include_directories(gemini-pool PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+target_compile_definitions(gemini-pool PRIVATE
+    UNIVERSAL_AGENT_VERSION="${UNIVERSAL_AGENT_VERSION}"
+)
+
 target_link_libraries(gemini-pool PRIVATE
     gemini_core
     gemini_collectors

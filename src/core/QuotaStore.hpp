@@ -89,6 +89,16 @@ struct ProfileSnapshot {
         return provider.trimmed().compare(QStringLiteral("codex"), Qt::CaseInsensitive) == 0;
     }
 
+    bool isClaude() const
+    {
+        return provider.trimmed().compare(QStringLiteral("claude"), Qt::CaseInsensitive) == 0;
+    }
+
+    bool isGemini() const
+    {
+        return !isCodex() && !isClaude();
+    }
+
     bool needsCodexSignIn() const
     {
         return isCodex() && (syncState == QStringLiteral("sign_in_required") || agUserDir.trimmed().isEmpty());
@@ -96,7 +106,7 @@ struct ProfileSnapshot {
 
     bool hasAntigravitySignIn() const
     {
-        return !isCodex() && providerAccountId.startsWith(QStringLiteral("antigravity:"));
+        return isGemini() && providerAccountId.startsWith(QStringLiteral("antigravity:"));
     }
 
     QString visibleEmail() const
@@ -154,6 +164,7 @@ public:
     bool replace_antigravity_quotas(const QString &accountEmail,
                                     const std::vector<AntigravityQuotaRecord> &quotas);
     bool clear_codex_quotas(const QString &accountKey);
+    bool clear_claude_quotas(const QString &accountKey);
 
     bool upsert_antigravity_quota(const QString &accountEmail,
                                   const QString &modelGroup,
@@ -211,6 +222,17 @@ public:
     bool undismiss_codex_account(const QString &accountKey,
                                  const QString &providerAccountId = QString());
     bool clear_dismissed_codex_accounts();
+
+    bool upsert_claude_profile(const QString &accountKey,
+                               const QString &label,
+                               const QString &displayEmail,
+                               const QString &providerAccountId,
+                               const QString &claudeConfigDir,
+                               const QString &detectedTier,
+                               bool *outNewlyInserted = nullptr);
+    bool is_claude_account_dismissed(const QString &configDir) const;
+    bool dismiss_claude_account(const QString &configDir);
+    bool undismiss_claude_account(const QString &configDir);
 
     int auto_discover_profiles(const QString &newlySeenEmail = QString(), const QString &agUserDir = QString());
 

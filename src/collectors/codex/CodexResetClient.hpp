@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QTimer>
 #include <memory>
 
 class QuotaStore;
@@ -25,6 +26,7 @@ private:
 
     std::shared_ptr<QuotaStore> m_store;
     QProcess m_process;
+    QTimer m_timeoutTimer;
     QElapsedTimer m_lastCheck;
     QString m_accountId;
     QString m_profileKey;

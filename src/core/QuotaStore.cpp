@@ -357,6 +357,14 @@ QString QuotaStore::normalize_tier(const QString &rawTier)
     if (t.contains(QStringLiteral("ultra"))) {
         return QStringLiteral("ultra");
     }
+    if (t == QStringLiteral("max") ||
+        t.contains(QStringLiteral("claude_max")) ||
+        t.contains(QStringLiteral("max_5x")) ||
+        t.contains(QStringLiteral("max_20x")) ||
+        t.startsWith(QStringLiteral("max ")) ||
+        t.endsWith(QStringLiteral(" max"))) {
+        return QStringLiteral("max");
+    }
     if (t.contains(QStringLiteral("enterprise"))) {
         return QStringLiteral("enterprise");
     }
@@ -529,7 +537,7 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
         QSqlQuery quotaQuery(db);
         quotaQuery.prepare(QStringLiteral(
             "SELECT model_group, window_type, pool_group, remaining_fraction, reset_time_iso, polled_at_epoch "
-            "FROM antigravity_quotas WHERE account_email = :email;"
+            "FROM antigravity_quotas WHERE LOWER(account_email) = LOWER(:email);"
         ));
         quotaQuery.bindValue(QStringLiteral(":email"), snapshot.accountEmail);
 
@@ -548,12 +556,16 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
                 row.windowType = (rawWindowType == QStringLiteral("weekly"))
                     ? QStringLiteral("weekly")
                     : QStringLiteral("5h");
-                row.effectivePool = (rawPoolGroup == QStringLiteral("codex"))
-                    ? QStringLiteral("codex")
-                    : ((rawPoolGroup == QStringLiteral("claude_gpt") ||
-                        classify_pool(row.modelGroup) == QStringLiteral("claude_gpt"))
-                           ? QStringLiteral("claude_gpt")
-                           : QStringLiteral("gemini"));
+                if (rawPoolGroup == QStringLiteral("codex")) {
+                    row.effectivePool = QStringLiteral("codex");
+                } else if (rawPoolGroup == QStringLiteral("claude_code")) {
+                    row.effectivePool = QStringLiteral("claude_code");
+                } else if (rawPoolGroup == QStringLiteral("claude_gpt") ||
+                           classify_pool(row.modelGroup) == QStringLiteral("claude_gpt")) {
+                    row.effectivePool = QStringLiteral("claude_gpt");
+                } else {
+                    row.effectivePool = QStringLiteral("gemini");
+                }
 
                 const QString slotKey = row.effectivePool + QLatin1Char('|') + row.windowType;
                 if (row.polledEpoch > maxEpochBySlot.value(slotKey, 0)) {
@@ -610,7 +622,7 @@ std::vector<ProfileSnapshot> QuotaStore::load_snapshots()
         QSqlQuery usageQuery(db);
         usageQuery.prepare(QStringLiteral(
             "SELECT COUNT(*), COALESCE(MAX(hit_quota_wall), 0) FROM gemini_cli_usage "
-            "WHERE account_email = :email AND recorded_at_epoch >= :since_epoch;"
+            "WHERE LOWER(account_email) = LOWER(:email) AND recorded_at_epoch >= :since_epoch;"
         ));
         usageQuery.bindValue(QStringLiteral(":email"), snapshot.accountEmail);
         usageQuery.bindValue(QStringLiteral(":since_epoch"), static_cast<qlonglong>(lastMidnightBoundary));
@@ -644,6 +656,16 @@ bool QuotaStore::replace_antigravity_quotas(const QString &accountEmail,
         return false;
     }
 
+    QString canonicalEmail = accountEmail;
+    {
+        QSqlQuery canonQuery(db);
+        canonQuery.prepare(QStringLiteral("SELECT account_email FROM profiles WHERE LOWER(account_email) = LOWER(:email) LIMIT 1;"));
+        canonQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+        if (canonQuery.exec() && canonQuery.next()) {
+            canonicalEmail = canonQuery.value(0).toString();
+        }
+    }
+
     QSet<QString> clearedSlots;
     for (const auto &rec : quotas) {
         const QString normWindow = (rec.windowType == QStringLiteral("weekly"))
@@ -652,28 +674,30 @@ bool QuotaStore::replace_antigravity_quotas(const QString &accountEmail,
         QString normPool;
         if (rec.poolGroup == QStringLiteral("codex")) {
             normPool = QStringLiteral("codex");
+        } else if (rec.poolGroup == QStringLiteral("claude_code")) {
+            normPool = QStringLiteral("claude_code");
         } else if (rec.poolGroup == QStringLiteral("claude_gpt")) {
             normPool = QStringLiteral("claude_gpt");
         } else {
             normPool = classify_pool(rec.modelGroup);
         }
 
-        // The Codex usage API returns a complete snapshot, including single-window plans.
+        // The Codex and Claude usage APIs return a complete snapshot, including single-window plans.
         // Gemini can report one slot at a time, so only replace the slots it supplied.
-        const bool codex = normPool == QStringLiteral("codex");
-        const QString slotKey = codex ? normPool : normPool + QLatin1Char('|') + normWindow;
+        const bool completePool = (normPool == QStringLiteral("codex") || normPool == QStringLiteral("claude_code"));
+        const QString slotKey = completePool ? normPool : normPool + QLatin1Char('|') + normWindow;
         if (!clearedSlots.contains(slotKey)) {
             clearedSlots.insert(slotKey);
             QSqlQuery delQuery(db);
             QString sql = QStringLiteral("DELETE FROM antigravity_quotas "
                                          "WHERE LOWER(account_email) = LOWER(:email) AND pool_group = :pool");
-            if (!codex) {
+            if (!completePool) {
                 sql += QStringLiteral(" AND window_type = :window");
             }
             delQuery.prepare(sql);
-            delQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+            delQuery.bindValue(QStringLiteral(":email"), nonNull(canonicalEmail));
             delQuery.bindValue(QStringLiteral(":pool"), nonNull(normPool));
-            if (!codex) {
+            if (!completePool) {
                 delQuery.bindValue(QStringLiteral(":window"), nonNull(normWindow));
             }
             if (!delQuery.exec()) {
@@ -690,6 +714,8 @@ bool QuotaStore::replace_antigravity_quotas(const QString &accountEmail,
         QString normPool;
         if (rec.poolGroup == QStringLiteral("codex")) {
             normPool = QStringLiteral("codex");
+        } else if (rec.poolGroup == QStringLiteral("claude_code")) {
+            normPool = QStringLiteral("claude_code");
         } else if (rec.poolGroup == QStringLiteral("claude_gpt")) {
             normPool = QStringLiteral("claude_gpt");
         } else {
@@ -707,7 +733,7 @@ bool QuotaStore::replace_antigravity_quotas(const QString &accountEmail,
             "reset_time_iso = excluded.reset_time_iso, "
             "polled_at_epoch = excluded.polled_at_epoch;"
         ));
-        insQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+        insQuery.bindValue(QStringLiteral(":email"), nonNull(canonicalEmail));
         insQuery.bindValue(QStringLiteral(":group"), nonNull(rec.modelGroup));
         insQuery.bindValue(QStringLiteral(":window"), nonNull(normWindow));
         insQuery.bindValue(QStringLiteral(":pool"), nonNull(normPool));
@@ -731,7 +757,20 @@ bool QuotaStore::clear_codex_quotas(const QString &accountKey)
         return false;
     }
     QSqlQuery query(scoped.db);
-    query.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE account_email = :key AND pool_group = 'codex';"));
+    query.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE LOWER(account_email) = LOWER(:key) AND pool_group = 'codex';"));
+    query.bindValue(QStringLiteral(":key"), accountKey);
+    return query.exec();
+}
+
+bool QuotaStore::clear_claude_quotas(const QString &accountKey)
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    ScopedDb scoped(m_connectionName, m_dbPath, m_creatorThreadId, m_initialized);
+    if (!scoped.isValid()) {
+        return false;
+    }
+    QSqlQuery query(scoped.db);
+    query.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE LOWER(account_email) = LOWER(:key) AND pool_group = 'claude_code';"));
     query.bindValue(QStringLiteral(":key"), accountKey);
     return query.exec();
 }
@@ -756,10 +795,22 @@ bool QuotaStore::upsert_antigravity_quota(const QString &accountEmail,
     QString normPool;
     if (poolGroup == QStringLiteral("codex")) {
         normPool = QStringLiteral("codex");
+    } else if (poolGroup == QStringLiteral("claude_code")) {
+        normPool = QStringLiteral("claude_code");
     } else if (poolGroup == QStringLiteral("claude_gpt")) {
         normPool = QStringLiteral("claude_gpt");
     } else {
         normPool = classify_pool(modelGroup);
+    }
+
+    QString canonicalEmail = accountEmail;
+    {
+        QSqlQuery canonQuery(scoped.db);
+        canonQuery.prepare(QStringLiteral("SELECT account_email FROM profiles WHERE LOWER(account_email) = LOWER(:email) LIMIT 1;"));
+        canonQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+        if (canonQuery.exec() && canonQuery.next()) {
+            canonicalEmail = canonQuery.value(0).toString();
+        }
     }
 
     QSqlQuery query(scoped.db);
@@ -774,7 +825,7 @@ bool QuotaStore::upsert_antigravity_quota(const QString &accountEmail,
         "polled_at_epoch = excluded.polled_at_epoch;"
     ));
 
-    query.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+    query.bindValue(QStringLiteral(":email"), nonNull(canonicalEmail));
     query.bindValue(QStringLiteral(":group"), nonNull(modelGroup));
     query.bindValue(QStringLiteral(":window"), nonNull(normWindow));
     query.bindValue(QStringLiteral(":pool"), nonNull(normPool));
@@ -880,7 +931,7 @@ bool QuotaStore::save_antigravity_signin(const QString &email, const QString &cr
     }
     QSqlQuery query(scoped.db);
     query.prepare(QStringLiteral("SELECT provider_account_id FROM profiles "
-                                 "WHERE LOWER(account_email) = LOWER(:email) AND provider = 'gemini'"));
+                                 "WHERE LOWER(account_email) = LOWER(:email) AND (provider = '' OR LOWER(provider) = 'gemini')"));
     query.bindValue(QStringLiteral(":email"), email);
     if (!query.exec()) {
         scoped.db.rollback();
@@ -892,8 +943,8 @@ bool QuotaStore::save_antigravity_signin(const QString &email, const QString &cr
     }
     query.finish();
     if (exists) {
-        query.prepare(QStringLiteral("UPDATE profiles SET provider_account_id = :key "
-                                     "WHERE LOWER(account_email) = LOWER(:email) AND provider = 'gemini'"));
+        query.prepare(QStringLiteral("UPDATE profiles SET provider_account_id = :key, provider = 'gemini' "
+                                     "WHERE LOWER(account_email) = LOWER(:email) AND (provider = '' OR LOWER(provider) = 'gemini')"));
     } else {
         query.prepare(QStringLiteral("INSERT INTO profiles (account_email, label, display_email, ag_user_dir, "
                                      "gemini_cli_home, cli_daily_cap, sort_order, provider_account_id) "
@@ -976,13 +1027,12 @@ bool QuotaStore::update_profile(const QString &accountEmail,
                                 const QString &geminiCliHome,
                                 int cliDailyCap)
 {
-    ProfileConfig cfg;
+    ProfileConfig cfg = get_profile(accountEmail).value_or(ProfileConfig{});
     cfg.accountEmail = accountEmail;
     cfg.label = label;
     cfg.agUserDir = agUserDir;
     cfg.geminiCliHome = geminiCliHome;
     cfg.cliDailyCap = cliDailyCap;
-    cfg.sortOrder = 0;
     return update_profile(accountEmail, cfg);
 }
 
@@ -1000,7 +1050,7 @@ bool QuotaStore::delete_profile(const QString &accountEmail)
     }
 
     QSqlQuery qAntigravity(db);
-    qAntigravity.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE account_email = :email;"));
+    qAntigravity.prepare(QStringLiteral("DELETE FROM antigravity_quotas WHERE LOWER(account_email) = LOWER(:email);"));
     qAntigravity.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
     if (!qAntigravity.exec()) {
         db.rollback();
@@ -1008,7 +1058,7 @@ bool QuotaStore::delete_profile(const QString &accountEmail)
     }
 
     QSqlQuery qCli(db);
-    qCli.prepare(QStringLiteral("DELETE FROM gemini_cli_usage WHERE account_email = :email;"));
+    qCli.prepare(QStringLiteral("DELETE FROM gemini_cli_usage WHERE LOWER(account_email) = LOWER(:email);"));
     qCli.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
     if (!qCli.exec()) {
         db.rollback();
@@ -1016,7 +1066,7 @@ bool QuotaStore::delete_profile(const QString &accountEmail)
     }
 
     QSqlQuery qProfile(db);
-    qProfile.prepare(QStringLiteral("DELETE FROM profiles WHERE account_email = :email;"));
+    qProfile.prepare(QStringLiteral("DELETE FROM profiles WHERE LOWER(account_email) = LOWER(:email);"));
     qProfile.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
     if (!qProfile.exec()) {
         db.rollback();
@@ -1035,7 +1085,7 @@ bool QuotaStore::set_profile_sync_state(const QString &accountEmail, const QStri
     }
 
     QSqlQuery query(scoped.db);
-    query.prepare(QStringLiteral("UPDATE profiles SET sync_state = :state WHERE account_email = :email;"));
+    query.prepare(QStringLiteral("UPDATE profiles SET sync_state = :state WHERE LOWER(account_email) = LOWER(:email);"));
     query.bindValue(QStringLiteral(":state"), nonNull(syncState));
     query.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
     return query.exec();
@@ -1058,7 +1108,7 @@ bool QuotaStore::set_profile_sync_status(const QString &accountEmail,
         "sync_state = :state, "
         "last_synced_epoch = CASE WHEN :epoch > 0 THEN :epoch ELSE last_synced_epoch END, "
         "sync_error = :error "
-        "WHERE account_email = :email;"
+        "WHERE LOWER(account_email) = LOWER(:email);"
     ));
     query.bindValue(QStringLiteral(":state"), nonNull(syncState));
     query.bindValue(QStringLiteral(":epoch"), static_cast<qlonglong>(lastSyncedEpoch));
@@ -1082,14 +1132,15 @@ bool QuotaStore::set_profile_detected_tier(const QString &accountEmail, const QS
 
     QSqlDatabase &db = scoped.db;
     QSqlQuery checkQuery(db);
-    checkQuery.prepare(QStringLiteral("SELECT account_tier, cli_daily_cap FROM profiles WHERE account_email = :email;"));
+    checkQuery.prepare(QStringLiteral("SELECT account_email, account_tier, cli_daily_cap FROM profiles WHERE LOWER(account_email) = LOWER(:email);"));
     checkQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
     if (!checkQuery.exec() || !checkQuery.next()) {
         return false;
     }
 
-    const QString accountTier = checkQuery.value(0).toString().trimmed().toLower();
-    const int currentCap = checkQuery.value(1).toInt();
+    const QString canonicalEmail = checkQuery.value(0).toString();
+    const QString accountTier = checkQuery.value(1).toString().trimmed().toLower();
+    const int currentCap = checkQuery.value(2).toInt();
     const bool isAutoTier = accountTier.isEmpty() || accountTier == QStringLiteral("auto");
     const bool isDefaultCap = (currentCap == 1000 || currentCap == 1500 || currentCap == 2000);
 
@@ -1105,7 +1156,7 @@ bool QuotaStore::set_profile_detected_tier(const QString &accountEmail, const QS
         ));
     }
     updateQuery.bindValue(QStringLiteral(":tier"), nonNull(normTier));
-    updateQuery.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
+    updateQuery.bindValue(QStringLiteral(":email"), nonNull(canonicalEmail));
     return updateQuery.exec();
 }
 
@@ -1322,6 +1373,166 @@ bool QuotaStore::clear_dismissed_codex_accounts()
     return set_setting(QStringLiteral("dismissed_codex_accounts"), QString());
 }
 
+bool QuotaStore::upsert_claude_profile(const QString &accountKey,
+                                       const QString &label,
+                                       const QString &displayEmail,
+                                       const QString &providerAccountId,
+                                       const QString &claudeConfigDir,
+                                       const QString &detectedTier,
+                                       bool *outNewlyInserted)
+{
+    if (outNewlyInserted) {
+        *outNewlyInserted = false;
+    }
+    if (accountKey.trimmed().isEmpty()) {
+        return false;
+    }
+
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    ScopedDb scoped(m_connectionName, m_dbPath, m_creatorThreadId, m_initialized);
+    if (!scoped.isValid()) {
+        return false;
+    }
+
+    QSqlDatabase &db = scoped.db;
+    const QString normTier = normalize_tier(detectedTier);
+    const QString nativeDir = claudeConfigDir.trimmed().isEmpty()
+        ? QString()
+        : QDir::toNativeSeparators(claudeConfigDir.trimmed());
+
+    QSqlQuery existingQuery(db);
+    existingQuery.prepare(QStringLiteral(
+        "SELECT account_email, label, ag_user_dir FROM profiles "
+        "WHERE LOWER(account_email) = LOWER(:key) AND provider = 'claude' "
+        "LIMIT 1;"
+    ));
+    existingQuery.bindValue(QStringLiteral(":key"), accountKey.trimmed());
+
+    if (existingQuery.exec() && existingQuery.next()) {
+        const QString existingKey = existingQuery.value(0).toString();
+        const QString existingLabel = existingQuery.value(1).toString().trimmed();
+        const QString existingDir = existingQuery.value(2).toString().trimmed();
+        const QString nextLabel = !label.trimmed().isEmpty() ? label.trimmed() : existingLabel;
+        const QString nextDir = !nativeDir.isEmpty() ? nativeDir : existingDir;
+
+        QSqlQuery upd(db);
+        upd.prepare(QStringLiteral(
+            "UPDATE profiles SET "
+            "label = CASE WHEN :label != '' THEN :label2 ELSE label END, "
+            "ag_user_dir = CASE WHEN :ag_dir != '' THEN :ag_dir2 ELSE ag_user_dir END, "
+            "provider = 'claude', "
+            "display_email = CASE WHEN :display_email != '' THEN :display_email2 ELSE display_email END, "
+            "provider_account_id = CASE WHEN :aid != '' THEN :aid2 ELSE provider_account_id END, "
+            "detected_tier = CASE WHEN :tier != '' THEN :tier2 ELSE detected_tier END "
+            "WHERE account_email = :key;"
+        ));
+        upd.bindValue(QStringLiteral(":label"), nonNull(nextLabel));
+        upd.bindValue(QStringLiteral(":label2"), nonNull(nextLabel));
+        upd.bindValue(QStringLiteral(":ag_dir"), nonNull(nextDir));
+        upd.bindValue(QStringLiteral(":ag_dir2"), nonNull(nextDir));
+        upd.bindValue(QStringLiteral(":display_email"), nonNull(displayEmail.trimmed()));
+        upd.bindValue(QStringLiteral(":display_email2"), nonNull(displayEmail.trimmed()));
+        upd.bindValue(QStringLiteral(":aid"), nonNull(providerAccountId.trimmed()));
+        upd.bindValue(QStringLiteral(":aid2"), nonNull(providerAccountId.trimmed()));
+        upd.bindValue(QStringLiteral(":tier"), nonNull(normTier));
+        upd.bindValue(QStringLiteral(":tier2"), nonNull(normTier));
+        upd.bindValue(QStringLiteral(":key"), existingKey);
+        return upd.exec();
+    }
+
+    int nextSortOrder = 0;
+    QSqlQuery orderQuery(db);
+    if (orderQuery.exec(QStringLiteral("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM profiles;")) && orderQuery.next()) {
+        nextSortOrder = orderQuery.value(0).toInt();
+    }
+
+    QSqlQuery ins(db);
+    ins.prepare(QStringLiteral(
+        "INSERT INTO profiles "
+        "(account_email, label, ag_user_dir, gemini_cli_home, cli_daily_cap, sort_order, sync_state, "
+        "account_tier, detected_tier, provider, display_email, provider_account_id) "
+        "VALUES (:key, :label, :ag_dir, '', 1500, :sort, 'no_data', "
+        "'auto', :tier, 'claude', :display_email, :aid);"
+    ));
+    const QString effectiveLabel = !label.trimmed().isEmpty()
+        ? label.trimmed()
+        : (!displayEmail.trimmed().isEmpty() ? displayEmail.trimmed() : QStringLiteral("Claude Code"));
+    ins.bindValue(QStringLiteral(":key"), accountKey.trimmed());
+    ins.bindValue(QStringLiteral(":label"), nonNull(effectiveLabel));
+    ins.bindValue(QStringLiteral(":ag_dir"), nonNull(nativeDir));
+    ins.bindValue(QStringLiteral(":sort"), nextSortOrder);
+    ins.bindValue(QStringLiteral(":tier"), nonNull(normTier));
+    ins.bindValue(QStringLiteral(":display_email"), nonNull(displayEmail.trimmed()));
+    ins.bindValue(QStringLiteral(":aid"), nonNull(providerAccountId.trimmed()));
+    if (ins.exec()) {
+        if (outNewlyInserted) {
+            *outNewlyInserted = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool QuotaStore::is_claude_account_dismissed(const QString &configDir) const
+{
+    const QString norm = QDir::cleanPath(QDir::fromNativeSeparators(configDir.trimmed())).toLower();
+    if (norm.isEmpty()) {
+        return false;
+    }
+    QString raw;
+    if (!get_setting(QStringLiteral("dismissed_claude_accounts"), raw) || raw.trimmed().isEmpty()) {
+        return false;
+    }
+    const QStringList entries = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &entry : entries) {
+        if (QDir::cleanPath(QDir::fromNativeSeparators(entry.trimmed())).toLower() == norm) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QuotaStore::dismiss_claude_account(const QString &configDir)
+{
+    const QString norm = QDir::cleanPath(QDir::fromNativeSeparators(configDir.trimmed())).toLower();
+    if (norm.isEmpty()) {
+        return true;
+    }
+    QString raw;
+    get_setting(QStringLiteral("dismissed_claude_accounts"), raw);
+    QSet<QString> entries;
+    for (const QString &entry : raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(entry.trimmed())).toLower();
+        if (!cleaned.isEmpty()) {
+            entries.insert(cleaned);
+        }
+    }
+    entries.insert(norm);
+    QStringList sorted = entries.values();
+    std::sort(sorted.begin(), sorted.end());
+    return set_setting(QStringLiteral("dismissed_claude_accounts"), sorted.join(QLatin1Char('\n')));
+}
+
+bool QuotaStore::undismiss_claude_account(const QString &configDir)
+{
+    const QString norm = QDir::cleanPath(QDir::fromNativeSeparators(configDir.trimmed())).toLower();
+    if (norm.isEmpty()) {
+        return true;
+    }
+    QString raw;
+    if (!get_setting(QStringLiteral("dismissed_claude_accounts"), raw) || raw.trimmed().isEmpty()) {
+        return true;
+    }
+    QStringList kept;
+    for (const QString &entry : raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(entry.trimmed())).toLower();
+        if (!cleaned.isEmpty() && cleaned != norm && !kept.contains(cleaned)) {
+            kept.append(cleaned);
+        }
+    }
+    return set_setting(QStringLiteral("dismissed_claude_accounts"), kept.join(QLatin1Char('\n')));
+}
+
 int QuotaStore::auto_discover_profiles(const QString &newlySeenEmail, const QString &agUserDir)
 {
     int addedCount = 0;
@@ -1479,7 +1690,7 @@ int QuotaStore::auto_discover_profiles(const QString &newlySeenEmail, const QStr
             primaryCandidates.push_back({QStringLiteral("Antigravity IDE"), QStringLiteral("antigravity-ide"), QDir::toNativeSeparators(idePath)});
         }
         const QString agAppPath = homeDir + QStringLiteral("/AppData/Roaming/Antigravity");
-        if (QDir(agAppPath).exists()) {
+        if (QDir(agAppPath + QStringLiteral("/User/globalStorage")).exists()) {
             primaryCandidates.push_back({QStringLiteral("Antigravity"), QStringLiteral("antigravity"), QDir::toNativeSeparators(agAppPath)});
         }
         if (hasVsCodeAntigravityExt()) {
@@ -1499,7 +1710,7 @@ int QuotaStore::auto_discover_profiles(const QString &newlySeenEmail, const QStr
             primaryCandidates.push_back({QStringLiteral("Antigravity IDE"), QStringLiteral("antigravity-ide"), QDir::toNativeSeparators(idePath)});
         }
         const QString agAppPath = homeDir + QStringLiteral("/.config/Antigravity");
-        if (QDir(agAppPath).exists()) {
+        if (QDir(agAppPath + QStringLiteral("/User/globalStorage")).exists()) {
             primaryCandidates.push_back({QStringLiteral("Antigravity"), QStringLiteral("antigravity"), QDir::toNativeSeparators(agAppPath)});
         }
         if (hasVsCodeAntigravityExt()) {
@@ -1637,7 +1848,7 @@ std::optional<ProfileRecord> QuotaStore::get_profile(const QString &accountEmail
         "SELECT account_email, label, ag_user_dir, gemini_cli_home, cli_daily_cap, sort_order, "
         "sync_state, account_tier, detected_tier, last_synced_epoch, sync_error, "
         "provider, display_email, provider_account_id, account_structure, workspace_name "
-        "FROM profiles WHERE account_email = :email;"
+        "FROM profiles WHERE LOWER(account_email) = LOWER(:email);"
     ));
     query.bindValue(QStringLiteral(":email"), nonNull(accountEmail));
 
