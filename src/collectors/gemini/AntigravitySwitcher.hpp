@@ -33,6 +33,11 @@ public:
     virtual bool prepare(AntigravitySurface target, uint32_t expectedHostPid,
                          QList<AntigravitySurface> &closed, QString &error) const;
     virtual void reopen(AntigravitySurface surface) const;
+    virtual OAuthRefreshResult refreshToken(const QString &refreshToken,
+                                            const QString &clientId = {},
+                                            const QString &clientSecret = {}) const;
+    virtual bool recoverCorruptState() const;
+    static QByteArray decodeCredentialPayload(const QByteArray &raw);
 
 private:
     std::optional<AntigravityLogin> m_login;
@@ -48,9 +53,16 @@ public:
     bool busy() const;
     void saveCurrent(const QString &email);
     bool maybeAutoSwitch(const QHash<QString, LiveAccountSession> &sessions, const QuotaPreferences &preferences);
-    void switchAccount(const QString &email, AntigravitySurface surface);
+    void switchAccount(const QString &email, AntigravitySurface surface, const QString &liveEmailHint = {});
     static bool removeProfile(QuotaStore &store, const QString &email,
                               const AntigravityBackend &backend = AntigravityBackend());
+    static QByteArray updateSessionTokenJson(const QByteArray &originalBytes,
+                                             const QString &newAccessToken,
+                                             int64_t newExpiresAtEpoch,
+                                             const QString &newRefreshToken = {});
+    static bool syncActiveCredentialToSaved(QuotaStore &store,
+                                            const AntigravityBackend &backend = AntigravityBackend(),
+                                            const QString &liveEmailHint = {});
 
 signals:
     void saved(const QString &email);
@@ -65,7 +77,8 @@ private:
     };
     Result saveSignIn(const QString &email);
     Result activate(const QStringList &emails, AntigravitySurface surface,
-                    const QString &expectedEmail = {}, uint32_t expectedHostPid = 0);
+                    const QString &expectedEmail = {}, uint32_t expectedHostPid = 0,
+                    const QString &liveEmailHint = {});
     void start(std::function<Result()> operation);
 
     QuotaStore &m_store;

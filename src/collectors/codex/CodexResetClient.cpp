@@ -71,6 +71,8 @@ CodexResetClient::CodexResetClient(std::shared_ptr<QuotaStore> store)
     : m_store(std::move(store))
 {
     m_process.setStandardErrorFile(QProcess::nullDevice());
+    m_timeoutTimer.setSingleShot(true);
+    connect(&m_timeoutTimer, &QTimer::timeout, this, &CodexResetClient::cancel);
     connect(&m_process, &QProcess::started, this, [this] {
         send(QStringLiteral("initialize"), 1, {{QStringLiteral("clientInfo"), QJsonObject{
             {QStringLiteral("name"), QStringLiteral("universal_agent_switcher")},
@@ -78,9 +80,13 @@ CodexResetClient::CodexResetClient(std::shared_ptr<QuotaStore> store)
         }}});
     });
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &CodexResetClient::readReplies);
-    connect(&m_process, &QProcess::finished, this, [this] { emit completed(m_redeemed); });
+    connect(&m_process, &QProcess::finished, this, [this] {
+        m_timeoutTimer.stop();
+        emit completed(m_redeemed);
+    });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
+            m_timeoutTimer.stop();
             emit completed(false);
         }
     });
@@ -112,7 +118,7 @@ bool CodexResetClient::check()
     const bool spent = std::any_of(profiles.begin(), profiles.end(), [&profileKey](const ProfileSnapshot &profile) {
         const auto &shortWindow = profile.primaryFiveHour();
         const auto &weekly = profile.primaryWeekly();
-        return profile.isCodex() && profile.accountEmail == profileKey
+        return profile.isCodex() && profile.accountEmail.compare(profileKey, Qt::CaseInsensitive) == 0
             && shortWindow.hasData && shortWindow.remainingFraction <= 0
             && weekly.hasData && weekly.remainingFraction <= 0;
     });
@@ -132,12 +138,13 @@ bool CodexResetClient::check()
     m_redeemed = false;
     m_process.setWorkingDirectory(auth.profileDir);
     m_process.start(executable, {QStringLiteral("app-server")});
-    QTimer::singleShot(25000, this, &CodexResetClient::cancel);
+    m_timeoutTimer.start(25000);
     return true;
 }
 
 void CodexResetClient::cancel()
 {
+    m_timeoutTimer.stop();
     m_expectedReply = 0;
     if (m_process.state() != QProcess::NotRunning) {
         m_process.kill();

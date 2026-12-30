@@ -3,9 +3,27 @@
 #include <QString>
 #include <QByteArray>
 #include <QHash>
+#include <QVector>
 #include <QNetworkAccessManager>
 #include <memory>
 #include <cstdint>
+
+struct OAuthClientPair {
+    QString clientId;
+    QString clientSecret;
+};
+
+struct OAuthRefreshResult {
+    QString accessToken;
+    QString refreshToken;
+    int64_t expiresAt{0};
+    bool success{false};
+    bool invalidGrant{false};
+    bool invalidClient{false};
+    int httpStatus{0};
+    QString errorCode;
+    QString errorMessage;
+};
 
 struct ExtractedOAuthCredentials {
     QString email;
@@ -38,10 +56,20 @@ public:
                                                const QByteArray &masterKey = QByteArray());
     static QString extractEmailFromIdToken(const QString &jwt);
     static QString extractClientFromIdToken(const QString &jwt);
+    static int64_t parseIsoExpiryEpoch(const QString &isoStr);
+    static QVector<OAuthClientPair> oauthClientCandidates(const QString &preferredClientId = {},
+                                                          const QString &preferredClientSecret = {});
     static QNetworkReply *requestTokenRefresh(QNetworkAccessManager &manager,
                                               const QString &refreshToken,
                                               const QString &clientId,
                                               const QString &clientSecret);
+    static OAuthRefreshResult refreshOAuthTokenWithFallback(QNetworkAccessManager &manager,
+                                                            const QString &refreshToken,
+                                                            const QString &clientId = {},
+                                                            const QString &clientSecret = {},
+                                                            bool retryOnInvalidGrant = false,
+                                                            int timeoutMs = 10000,
+                                                            bool allowDefaultClient = false);
 
     static ExtractedOAuthCredentials readCredentialsFromUserDir(const QString &agUserDir);
     static ExtractedOAuthCredentials readCredentialsFromCliHome(const QString &geminiCliHome);

@@ -109,6 +109,142 @@ void requestWindowClose(const QSet<uint32_t> &targets, bool visibleOnly)
     }, reinterpret_cast<LPARAM>(&request));
 }
 
+bool hasVisibleTopLevelWindow(const QSet<uint32_t> &targets)
+{
+    if (targets.isEmpty()) {
+        return false;
+    }
+    struct Check {
+        const QSet<uint32_t> &pids;
+        bool found{false};
+    } check{targets, false};
+    EnumWindows([](HWND window, LPARAM context) -> BOOL {
+        auto &chk = *reinterpret_cast<Check *>(context);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (chk.pids.contains(pid) && !GetWindow(window, GW_OWNER) && IsWindowVisible(window)) {
+            chk.found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&check));
+    return check.found;
+}
+
+QString canonicalPathOrClean(const QString &rawPath)
+{
+    if (rawPath.trimmed().isEmpty()) {
+        return QString();
+    }
+    const QString canon = QFileInfo(rawPath).canonicalFilePath();
+    return QDir::toNativeSeparators(canon.isEmpty() ? QDir::cleanPath(rawPath) : canon);
+}
+
+QString queryProcessImagePath(DWORD pid)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) {
+        return QString();
+    }
+    wchar_t path[32768];
+    DWORD length = 32768;
+    QString result;
+    if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+        result = canonicalPathOrClean(QString::fromWCharArray(path, static_cast<int>(length)));
+    }
+    CloseHandle(process);
+    return result;
+}
+
+QString findRunningSurfaceExecutable(AntigravitySurface surface)
+{
+    DWORD currentSession = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &currentSession)) {
+        return QString();
+    }
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return QString();
+    }
+    QString foundPath;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+        const auto detected = IdeLauncher::classifyProcessExeName(QString::fromWCharArray(entry.szExeFile));
+        DWORD procSession = 0;
+        if (!detected || *detected != surface ||
+            !ProcessIdToSessionId(entry.th32ProcessID, &procSession) || procSession != currentSession) {
+            continue;
+        }
+        const QString img = queryProcessImagePath(entry.th32ProcessID);
+        if (!img.isEmpty() && img.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+            foundPath = img;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return foundPath;
+}
+
+bool terminateVerifiedProcess(uint32_t pid, const QString &expectedCanonicalPath)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
+    if (!process) {
+        return false;
+    }
+    wchar_t path[32768];
+    DWORD length = 32768;
+    bool terminated = false;
+    if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+        const QString actual = canonicalPathOrClean(QString::fromWCharArray(path, static_cast<int>(length)));
+        if (actual.compare(expectedCanonicalPath, Qt::CaseInsensitive) == 0) {
+            terminated = TerminateProcess(process, 0) != FALSE;
+        }
+    }
+    CloseHandle(process);
+    return terminated;
+}
+
+QMap<uint32_t, QString> findAntigravityLanguageServers(const QStringList &installDirs)
+{
+    QMap<uint32_t, QString> matches;
+    if (installDirs.isEmpty()) {
+        return matches;
+    }
+    DWORD currentSession = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &currentSession)) {
+        return matches;
+    }
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return matches;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+        const QString exeName = QString::fromWCharArray(entry.szExeFile);
+        if (!exeName.contains(QStringLiteral("language_server"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        DWORD procSession = 0;
+        if (!ProcessIdToSessionId(entry.th32ProcessID, &procSession) || procSession != currentSession) {
+            continue;
+        }
+        const QString img = queryProcessImagePath(entry.th32ProcessID);
+        if (img.isEmpty()) {
+            continue;
+        }
+        for (const QString &prefix : installDirs) {
+            if (!prefix.isEmpty() && img.startsWith(prefix, Qt::CaseInsensitive)) {
+                matches.insert(entry.th32ProcessID, img);
+                break;
+            }
+        }
+    }
+    CloseHandle(snapshot);
+    return matches;
+}
+
 bool isCodexDesktopProcess(HANDLE process, const QString &desktopPath)
 {
     wchar_t family[128];
@@ -230,11 +366,25 @@ QString IdeLauncher::findAntigravityAppExecutable()
 {
 #ifdef Q_OS_WIN
     const QString home = QDir::homePath();
-    const QStringList directCandidates = {
-        home + QStringLiteral("/AppData/Local/Programs/antigravity/Antigravity.exe"),
-        QStringLiteral("C:/Program Files/antigravity/Antigravity.exe"),
-        QStringLiteral("C:/Program Files/Antigravity/Antigravity.exe")
-    };
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+    QStringList directCandidates;
+    if (!localAppData.isEmpty()) {
+        directCandidates << localAppData + QStringLiteral("/Programs/antigravity/Antigravity.exe")
+                         << localAppData + QStringLiteral("/Programs/Antigravity/Antigravity.exe");
+    }
+    directCandidates << home + QStringLiteral("/AppData/Local/Programs/antigravity/Antigravity.exe");
+    if (!programFiles.isEmpty()) {
+        directCandidates << programFiles + QStringLiteral("/antigravity/Antigravity.exe")
+                         << programFiles + QStringLiteral("/Antigravity/Antigravity.exe");
+    }
+    if (!programFilesX86.isEmpty()) {
+        directCandidates << programFilesX86 + QStringLiteral("/antigravity/Antigravity.exe")
+                         << programFilesX86 + QStringLiteral("/Antigravity/Antigravity.exe");
+    }
+    directCandidates << QStringLiteral("C:/Program Files/antigravity/Antigravity.exe")
+                     << QStringLiteral("C:/Program Files/Antigravity/Antigravity.exe");
 
     for (const QString &path : directCandidates) {
         if (QFile::exists(path)) {
@@ -243,6 +393,7 @@ QString IdeLauncher::findAntigravityAppExecutable()
     }
 
     static const QStringList pathCandidates = {
+        QStringLiteral("antigravity.exe"),
         QStringLiteral("antigravity.cmd"),
         QStringLiteral("antigravity")
     };
@@ -252,7 +403,22 @@ QString IdeLauncher::findAntigravityAppExecutable()
             return QDir::toNativeSeparators(found);
         }
     }
+    const QString runningExe = findRunningSurfaceExecutable(AntigravitySurface::App);
+    if (!runningExe.isEmpty()) {
+        return runningExe;
+    }
 #else
+#ifdef Q_OS_MACOS
+    const QStringList macCandidates = {
+        QStringLiteral("/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+        QDir::homePath() + QStringLiteral("/Applications/Antigravity.app/Contents/MacOS/Antigravity")
+    };
+    for (const QString &path : macCandidates) {
+        if (QFileInfo(path).isExecutable()) {
+            return path;
+        }
+    }
+#endif
     const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity"));
     if (!found.isEmpty()) {
         return found;
@@ -266,10 +432,21 @@ QString IdeLauncher::findAntigravityIdeExecutable()
 {
 #ifdef Q_OS_WIN
     const QString home = QDir::homePath();
-    const QStringList directCandidates = {
-        home + QStringLiteral("/AppData/Local/Programs/Antigravity IDE/Antigravity IDE.exe"),
-        QStringLiteral("C:/Program Files/Antigravity IDE/Antigravity IDE.exe")
-    };
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+    QStringList directCandidates;
+    if (!localAppData.isEmpty()) {
+        directCandidates << localAppData + QStringLiteral("/Programs/Antigravity IDE/Antigravity IDE.exe");
+    }
+    directCandidates << home + QStringLiteral("/AppData/Local/Programs/Antigravity IDE/Antigravity IDE.exe");
+    if (!programFiles.isEmpty()) {
+        directCandidates << programFiles + QStringLiteral("/Antigravity IDE/Antigravity IDE.exe");
+    }
+    if (!programFilesX86.isEmpty()) {
+        directCandidates << programFilesX86 + QStringLiteral("/Antigravity IDE/Antigravity IDE.exe");
+    }
+    directCandidates << QStringLiteral("C:/Program Files/Antigravity IDE/Antigravity IDE.exe");
 
     for (const QString &path : directCandidates) {
         if (QFile::exists(path)) {
@@ -278,6 +455,7 @@ QString IdeLauncher::findAntigravityIdeExecutable()
     }
 
     static const QStringList pathCandidates = {
+        QStringLiteral("antigravity-ide.exe"),
         QStringLiteral("antigravity-ide.cmd"),
         QStringLiteral("antigravity-ide")
     };
@@ -287,7 +465,22 @@ QString IdeLauncher::findAntigravityIdeExecutable()
             return QDir::toNativeSeparators(found);
         }
     }
+    const QString runningExe = findRunningSurfaceExecutable(AntigravitySurface::Ide);
+    if (!runningExe.isEmpty()) {
+        return runningExe;
+    }
 #else
+#ifdef Q_OS_MACOS
+    const QStringList macCandidates = {
+        QStringLiteral("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"),
+        QDir::homePath() + QStringLiteral("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE")
+    };
+    for (const QString &path : macCandidates) {
+        if (QFileInfo(path).isExecutable()) {
+            return path;
+        }
+    }
+#endif
     const QString found = QStandardPaths::findExecutable(QStringLiteral("antigravity-ide"));
     if (!found.isEmpty()) {
         return found;
@@ -319,18 +512,33 @@ bool IdeLauncher::prepareAntigravitySwitch(AntigravitySurface target, uint32_t e
     const auto app = findAntigravityAppExecutable();
     const auto ide = findAntigravityIdeExecutable();
     if (app.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
-        clients.insert(AntigravitySurface::App, QDir::toNativeSeparators(QFileInfo(app).canonicalFilePath()));
+        const QString canonApp = canonicalPathOrClean(app);
+        if (!canonApp.isEmpty()) {
+            clients.insert(AntigravitySurface::App, canonApp);
+        }
     }
     if (antigravityIdeSharesSignIn(ide) && ide.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
-        clients.insert(AntigravitySurface::Ide, QDir::toNativeSeparators(QFileInfo(ide).canonicalFilePath()));
+        const QString canonIde = canonicalPathOrClean(ide);
+        if (!canonIde.isEmpty()) {
+            clients.insert(AntigravitySurface::Ide, canonIde);
+        }
     }
     if (clients.value(target).isEmpty()) {
         error = QStringLiteral("Install Antigravity App or IDE 2.6 or later to switch saved sign-ins.");
         return false;
     }
 
-    // Only ask the installed clients in this Windows session to close normally.
-    // Never stop an interactive agy terminal or force a client past a save prompt.
+    QStringList installDirPrefixes;
+    for (auto it = clients.cbegin(); it != clients.cend(); ++it) {
+        QString dir = canonicalPathOrClean(QFileInfo(it.value()).absolutePath());
+        if (!dir.isEmpty()) {
+            if (!dir.endsWith(QLatin1Char('\\'))) {
+                dir.append(QLatin1Char('\\'));
+            }
+            installDirPrefixes.append(dir);
+        }
+    }
+
     DWORD session = 0;
     const auto running = [&]() -> std::optional<QMap<uint32_t, AntigravitySurface>> {
         if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) {
@@ -350,42 +558,90 @@ bool IdeLauncher::prepareAntigravitySwitch(AntigravitySurface target, uint32_t e
                 !ProcessIdToSessionId(entry.th32ProcessID, &processSession) || session != processSession) {
                 continue;
             }
-            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-            wchar_t path[32768];
-            DWORD length = 32768;
-            if (process && QueryFullProcessImageNameW(process, 0, path, &length) &&
-                clients.value(*client).compare(QString::fromWCharArray(path, length), Qt::CaseInsensitive) == 0) {
+            const QString img = queryProcessImagePath(entry.th32ProcessID);
+            if (!img.isEmpty() && clients.value(*client).compare(img, Qt::CaseInsensitive) == 0) {
                 matches.insert(entry.th32ProcessID, *client);
-            }
-            if (process) {
-                CloseHandle(process);
             }
         }
         const auto status = GetLastError();
         CloseHandle(snapshot);
         return status == ERROR_NO_MORE_FILES ? std::make_optional(matches) : std::nullopt;
     };
+
+    const auto stopLingeringLanguageServers = [&]() {
+        auto servers = findAntigravityLanguageServers(installDirPrefixes);
+        if (servers.isEmpty()) {
+            return;
+        }
+        QElapsedTimer lsWait;
+        lsWait.start();
+        while (!servers.isEmpty() && lsWait.elapsed() < 2000) {
+            QThread::msleep(150);
+            servers = findAntigravityLanguageServers(installDirPrefixes);
+        }
+        if (servers.isEmpty()) {
+            return;
+        }
+        for (auto it = servers.cbegin(); it != servers.cend(); ++it) {
+            terminateVerifiedProcess(it.key(), it.value());
+        }
+        lsWait.restart();
+        while (!findAntigravityLanguageServers(installDirPrefixes).isEmpty() && lsWait.elapsed() < 2000) {
+            QThread::msleep(100);
+        }
+    };
+
     const auto initial = running();
     if (!initial) {
         error = QStringLiteral("Could not check running Antigravity clients. Try again.");
         return false;
     }
-    if (expectedHostPid && (!initial->contains(expectedHostPid) || initial->value(expectedHostPid) != target)) {
+    const bool automaticSwitch = (expectedHostPid != 0);
+    if (automaticSwitch && (!initial->contains(expectedHostPid) || initial->value(expectedHostPid) != target)) {
         error = QStringLiteral("The active Antigravity client changed. Automatic switching was cancelled.");
         return false;
     }
     if (initial->isEmpty()) {
+        stopLingeringLanguageServers();
         return true;
     }
-    const QSet<uint32_t> targets(initial->keyBegin(), initial->keyEnd());
-    requestWindowClose(targets, true);
-    QElapsedTimer timer;
-    timer.start();
-    auto remaining = running();
-    while (remaining && !remaining->isEmpty() && timer.elapsed() < 10000) {
-        QThread::msleep(150);
-        remaining = running();
+
+    auto waitUntilExited = [&](int timeoutMs) -> std::optional<QMap<uint32_t, AntigravitySurface>> {
+        QElapsedTimer timer;
+        timer.start();
+        auto rem = running();
+        while (rem && !rem->isEmpty() && timer.elapsed() < timeoutMs) {
+            QThread::msleep(150);
+            rem = running();
+        }
+        return rem;
+    };
+
+    // Phase 1: ask visible windows to close cleanly.
+    const QSet<uint32_t> initialTargets(initial->keyBegin(), initial->keyEnd());
+    requestWindowClose(initialTargets, true);
+    auto remaining = waitUntilExited(automaticSwitch ? 7000 : 5000);
+
+    // Phase 2: also ask hidden/tray Electron windows to close cleanly.
+    if (remaining && !remaining->isEmpty()) {
+        const QSet<uint32_t> remPids(remaining->keyBegin(), remaining->keyEnd());
+        requestWindowClose(remPids, false);
+        remaining = waitUntilExited(1500);
     }
+
+    // Phase 3: terminate remaining verified Antigravity processes when safe.
+    // On automatic switch, never force-close if a visible window (e.g. save prompt) remains.
+    if (remaining && !remaining->isEmpty()) {
+        const QSet<uint32_t> remPids(remaining->keyBegin(), remaining->keyEnd());
+        const bool canTerminate = !automaticSwitch || !hasVisibleTopLevelWindow(remPids);
+        if (canTerminate) {
+            for (auto it = remaining->cbegin(); it != remaining->cend(); ++it) {
+                terminateVerifiedProcess(it.key(), clients.value(it.value()));
+            }
+            remaining = waitUntilExited(3000);
+        }
+    }
+
     if (remaining) {
         for (const auto client : *initial) {
             if (!closed.contains(client) && !remaining->values().contains(client)) {
@@ -393,6 +649,7 @@ bool IdeLauncher::prepareAntigravitySwitch(AntigravitySurface target, uint32_t e
             }
         }
         if (remaining->isEmpty()) {
+            stopLingeringLanguageServers();
             return true;
         }
     }
@@ -819,7 +1076,9 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
 
     for (const auto &snap : snapshots) {
         if (!normProviderFilter.isEmpty()) {
-            const QString snapProvider = snap.isCodex() ? QStringLiteral("codex") : QStringLiteral("gemini");
+            const QString snapProvider = snap.isCodex()
+                ? QStringLiteral("codex")
+                : (snap.isClaude() ? QStringLiteral("claude") : QStringLiteral("gemini"));
             if (snapProvider != normProviderFilter) {
                 continue;
             }
@@ -828,7 +1087,7 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
             (snap.geminiWeekly.hasData && snap.geminiWeekly.remainingFraction <= 0.0)) {
             continue;
         }
-        if (snap.needsCodexSignIn() || (!snap.agHasData && snap.syncState == QStringLiteral("sign_in_required"))) {
+        if (snap.needsCodexSignIn() || snap.syncState == QStringLiteral("sign_in_required")) {
             continue;
         }
 
@@ -849,6 +1108,8 @@ std::optional<ProfileSnapshot> IdeLauncher::selectBestIdeProfile(const std::vect
         int tierRank = 0;
         const QString tier = snap.effectiveTier();
         if (tier == QStringLiteral("enterprise") || tier == QStringLiteral("ultra")) {
+            tierRank = 5;
+        } else if (tier == QStringLiteral("max")) {
             tierRank = 4;
         } else if (tier == QStringLiteral("team") || tier == QStringLiteral("business") || tier == QStringLiteral("pro")) {
             tierRank = 3;
@@ -1062,14 +1323,37 @@ void IdeLauncher::launchStartupAgents(const QuotaStore &store)
 QString IdeLauncher::findClaudeCliExecutable()
 {
 #ifdef Q_OS_WIN
-    const QString executable = QStringLiteral("claude.exe");
+    const QString localBin = QDir::home().filePath(QStringLiteral(".local/bin"));
+    for (const QString &name : {QStringLiteral("claude.exe"), QStringLiteral("claude.cmd")}) {
+        const QString onPath = QStandardPaths::findExecutable(name);
+        if (!onPath.isEmpty()) {
+            return QDir::toNativeSeparators(onPath);
+        }
+    }
+    const QString localExe = QStandardPaths::findExecutable(QStringLiteral("claude.exe"), {localBin});
+    if (!localExe.isEmpty()) {
+        return QDir::toNativeSeparators(localExe);
+    }
+    const QString appData = qEnvironmentVariable("APPDATA");
+    if (!appData.isEmpty()) {
+        const QString npmCmd = QStandardPaths::findExecutable(
+            QStringLiteral("claude.cmd"), {appData + QStringLiteral("/npm")});
+        if (!npmCmd.isEmpty()) {
+            return QDir::toNativeSeparators(npmCmd);
+        }
+    }
+    return QString();
 #else
-    const QString executable = QStringLiteral("claude");
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("claude"));
+    if (!onPath.isEmpty()) {
+        return onPath;
+    }
+    QStringList locations{QDir::home().filePath(QStringLiteral(".local/bin"))};
+#ifdef Q_OS_MACOS
+    locations << QStringLiteral("/opt/homebrew/bin") << QStringLiteral("/usr/local/bin");
 #endif
-    const QString onPath = QStandardPaths::findExecutable(executable);
-    return onPath.isEmpty()
-        ? QStandardPaths::findExecutable(executable, {QDir::home().filePath(QStringLiteral(".local/bin"))})
-        : onPath;
+    return QStandardPaths::findExecutable(QStringLiteral("claude"), locations);
+#endif
 }
 
 bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringList &arguments,
@@ -1086,8 +1370,16 @@ bool IdeLauncher::launchAgentTerminal(const QString &executable, const QStringLi
     }
     process.setWorkingDirectory(QDir::homePath());
 #ifdef Q_OS_WIN
-    process.setProgram(executable);
-    process.setArguments(arguments);
+    if (executable.endsWith(QStringLiteral(".cmd"), Qt::CaseInsensitive) ||
+        executable.endsWith(QStringLiteral(".bat"), Qt::CaseInsensitive)) {
+        QStringList cmdArgs;
+        cmdArgs << QStringLiteral("/c") << executable << arguments;
+        process.setProgram(QStringLiteral("cmd.exe"));
+        process.setArguments(cmdArgs);
+    } else {
+        process.setProgram(executable);
+        process.setArguments(arguments);
+    }
     process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
         args->flags &= ~DETACHED_PROCESS;
         args->flags |= CREATE_NEW_CONSOLE;

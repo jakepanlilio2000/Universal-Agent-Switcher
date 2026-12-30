@@ -224,7 +224,11 @@ private:
     bool m_pendingBackgroundPoll{false};
     bool m_forceRemoteSshNow{false};
     bool m_forceCodexPollNow{false};
+    bool m_forceClaudePollNow{false};
     int64_t m_lastCodexNetworkPollEpoch{0};
+    int64_t m_lastClaudeNetworkPollEpoch{0};
+    QHash<QString, int64_t> m_claudeRetryAfter;
+    int64_t m_lastAntigravityVaultSyncEpoch{0};
     bool m_running{false};
 };
 

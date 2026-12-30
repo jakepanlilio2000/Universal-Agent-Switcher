@@ -117,7 +117,7 @@ private:
     void setupTray();
     void setupPopupWindow();
     void applyWindowTheme();
-    void updateProviderFilterStyles(int allCount = -1, int geminiCount = -1, int codexCount = -1);
+    void updateProviderFilterStyles(int allCount = -1, int geminiCount = -1, int codexCount = -1, int claudeCount = -1);
     void showSignInMenu();
     void saveAntigravitySignIn();
     bool importCodexLogin(const QString &path, QWidget *dialogParent = nullptr);
@@ -135,9 +135,9 @@ private:
     void updateTrayIcon(int readyCount, int totalCount, double avgFraction);
     void updateHeaderSummary();
     void updateResetTrackers();
-    void rebuildAccountMenu(QMenu *menu, bool codex, const std::vector<ProfileSnapshot> &snapshots,
+    void rebuildAccountMenu(QMenu *menu, const QString &provider, const std::vector<ProfileSnapshot> &snapshots,
                             const QHash<QString, LiveAccountSession> &liveSessions);
-    void switchToBestProfileForProvider(bool codex);
+    void switchToBestProfileForProvider(const QString &provider);
     void positionAtBottomRight();
     QPoint clampToAvailableScreen(const QPoint &desiredPos, const QSize &windowSize) const;
 
@@ -202,6 +202,7 @@ private:
     bool m_isPinned{false};
     bool m_isCollapsed{false};
     bool m_isDragging{false};
+    bool m_positioning{false};
     QPoint m_dragOffset;
     bool m_hasCustomPosition{false};
     QPoint m_customPosition;

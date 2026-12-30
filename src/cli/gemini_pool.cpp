@@ -68,7 +68,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("GeminiQuotaTray"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(UNIVERSAL_AGENT_VERSION));
 
     const auto arguments = app.arguments();
     const auto command = arguments.value(1);
@@ -126,7 +126,7 @@ int main(int argc, char *argv[])
         if (targetArg.isEmpty() || targetArg.compare(QStringLiteral("best"), Qt::CaseInsensitive) == 0) {
             QString currentLiveEmail;
             for (const auto &snap : snapshots) {
-                if (!snap.isCodex() && snap.syncState == QStringLiteral("active")) {
+                if (snap.isGemini() && snap.syncState == QStringLiteral("active")) {
                     currentLiveEmail = snap.accountEmail;
                     break;
                 }
@@ -139,7 +139,7 @@ int main(int argc, char *argv[])
             }
         } else {
             for (const auto &snap : snapshots) {
-                if (!snap.isCodex() && (snap.accountEmail.compare(targetArg, Qt::CaseInsensitive) == 0 ||
+                if (snap.isGemini() && (snap.accountEmail.compare(targetArg, Qt::CaseInsensitive) == 0 ||
                     snap.label.compare(targetArg, Qt::CaseInsensitive) == 0)) {
                     target = snap;
                     break;

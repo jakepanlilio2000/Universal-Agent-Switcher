@@ -73,6 +73,8 @@ add_library(gemini_collectors STATIC
     src/collectors/codex/CodexUsageClient.cpp
     src/collectors/codex/CodexResetClient.hpp
     src/collectors/codex/CodexResetClient.cpp
+    src/collectors/claude/ClaudeUsageClient.hpp
+    src/collectors/claude/ClaudeUsageClient.cpp
     src/collectors/gemini/OAuthCredentialReader.hpp
     src/collectors/gemini/OAuthCredentialReader.cpp
     src/collectors/resets/ResetTracker.hpp
@@ -148,6 +150,10 @@ set_target_properties(gemini-pool PROPERTIES MACOSX_BUNDLE OFF)
 
 target_include_directories(gemini-pool PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_compile_definitions(gemini-pool PRIVATE
+    UNIVERSAL_AGENT_VERSION="${UNIVERSAL_AGENT_VERSION}"
 )
 
 target_link_libraries(gemini-pool PRIVATE

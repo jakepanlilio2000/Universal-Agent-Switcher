@@ -24,6 +24,7 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QHeaderView>
 #include <QTreeWidget>
@@ -622,6 +623,7 @@ void ProfileSettingsDialog::addAccountRow(const ProfileSnapshot *snapshot)
     item->tierCombo->addItem(QStringLiteral("Free"), QStringLiteral("free"));
     item->tierCombo->addItem(QStringLiteral("Plus"), QStringLiteral("plus"));
     item->tierCombo->addItem(QStringLiteral("Pro"), QStringLiteral("pro"));
+    item->tierCombo->addItem(QStringLiteral("Max"), QStringLiteral("max"));
     item->tierCombo->addItem(QStringLiteral("Team"), QStringLiteral("team"));
     item->tierCombo->addItem(QStringLiteral("Business"), QStringLiteral("business"));
     item->tierCombo->addItem(QStringLiteral("Enterprise"), QStringLiteral("enterprise"));
@@ -920,7 +922,8 @@ void ProfileSettingsDialog::syncAccountRows()
         const auto snapshots = m_store->load_snapshots();
         std::erase_if(m_rows, [&snapshots](const auto &row) {
             if (row->originalEmail.isEmpty() || std::any_of(snapshots.begin(), snapshots.end(), [&](const auto &snapshot) {
-                    return row->originalEmail.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
+                    return !snapshot.isClaude() &&
+                           row->originalEmail.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
                 })) {
                 return false;
             }
@@ -928,6 +931,9 @@ void ProfileSettingsDialog::syncAccountRows()
             return true;
         });
         for (const auto &snapshot : snapshots) {
+            if (snapshot.isClaude()) {
+                continue;
+            }
             const auto matches = [&snapshot](const QString &key) {
                 return key.compare(snapshot.accountEmail, Qt::CaseInsensitive) == 0;
             };
@@ -937,6 +943,7 @@ void ProfileSettingsDialog::syncAccountRows()
                 }
                 row->providerAccountId = snapshot.providerAccountId;
                 if (snapshot.hasAntigravitySignIn()) {
+                    const QSignalBlocker blocker(row->emailEdit);
                     row->emailEdit->setText(snapshot.accountEmail);
                     row->emailEdit->setReadOnly(true);
                 }
@@ -949,6 +956,9 @@ void ProfileSettingsDialog::syncAccountRows()
                 addAccountRow(&snapshot);
             }
         }
+    }
+    if (m_claudeAccounts) {
+        m_claudeAccounts->reloadAccounts();
     }
     updateAccountPlaceholders();
 }
