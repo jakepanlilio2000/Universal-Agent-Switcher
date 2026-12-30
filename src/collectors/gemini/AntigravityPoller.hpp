@@ -225,6 +225,7 @@ private:
     bool m_forceRemoteSshNow{false};
     bool m_forceCodexPollNow{false};
     int64_t m_lastCodexNetworkPollEpoch{0};
+    int64_t m_lastAntigravityVaultSyncEpoch{0};
     bool m_running{false};
 };
 

@@ -1,5 +1,6 @@
 #include "collectors/gemini/AntigravityPoller.hpp"
 #include "collectors/gemini/AntigravityQuotaClient.hpp"
+#include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "core/QuotaPreferences.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
@@ -49,6 +50,9 @@ typedef NTSTATUS(NTAPI *pfnNtQueryInformationProcess)(
     ULONG ProcessInformationLength,
     PULONG ReturnLength
 );
+#elif defined(Q_OS_MACOS)
+#include <cerrno>
+#include <signal.h>
 #endif
 
 namespace {
@@ -1936,6 +1940,13 @@ void AntigravityPollerWorker::poll_now()
 
 void AntigravityPollerWorker::poll_antigravity_now()
 {
+    if (thread() != QThread::currentThread()) {
+        QMetaObject::invokeMethod(this, "poll_antigravity_now", Qt::QueuedConnection);
+        return;
+    }
+    if (!m_running) {
+        return;
+    }
     if (m_localPollInProgress) {
         m_pendingLocalPoll = true;
         m_pendingBackgroundPoll = true;
@@ -2404,6 +2415,31 @@ void AntigravityPollerWorker::performLocalPoll()
     m_localLiveSessions = std::move(newLiveSessions);
     publishMergedLiveSessions();
 
+#ifdef Q_OS_WIN
+    if (m_store) {
+        const int64_t nowSyncEpoch = QDateTime::currentSecsSinceEpoch();
+        if (m_lastAntigravityVaultSyncEpoch == 0 || (nowSyncEpoch - m_lastAntigravityVaultSyncEpoch) >= 60) {
+            m_lastAntigravityVaultSyncEpoch = nowSyncEpoch;
+            QString liveDesktopEmail;
+            bool ambiguousDesktop = false;
+            for (const auto &sess : std::as_const(m_localLiveSessions)) {
+                if (sess.surfaceHostPids.value(QStringLiteral("app")) > 0 ||
+                    sess.surfaceHostPids.value(QStringLiteral("ide")) > 0) {
+                    if (liveDesktopEmail.isEmpty()) {
+                        liveDesktopEmail = sess.accountEmail;
+                    } else if (liveDesktopEmail.compare(sess.accountEmail, Qt::CaseInsensitive) != 0) {
+                        ambiguousDesktop = true;
+                    }
+                }
+            }
+            AntigravityBackend backend;
+            backend.beginSession();
+            AntigravitySwitcher::syncActiveCredentialToSaved(
+                *m_store, backend, ambiguousDesktop ? QString() : liveDesktopEmail);
+        }
+    }
+#endif
+
     const auto cachedKeys = m_sidecarCache.keys();
     for (uint32_t pid : cachedKeys) {
         if (!alivePids.contains(pid)) {
@@ -2490,11 +2526,14 @@ void AntigravityPollerWorker::performBackgroundPoll()
     QString activeCodexKey;
     bool codexUpdated = false;
     QStringList newCodexKeys;
+    const int intervalSecs = m_backgroundPollTimer
+        ? (std::max)(1, m_backgroundPollTimer->interval() / 1000)
+        : QuotaPreferences::minRefreshSeconds;
     CodexUsageClient::syncProfilesAndUsage(
         *m_store,
         *m_networkManager,
         forceCodex,
-        m_backgroundPollTimer->interval() / 1000,
+        intervalSecs,
         m_lastCodexNetworkPollEpoch,
         activeCodexKey,
         codexUpdated,
@@ -2960,6 +2999,7 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
 
         const QStringList jsonFiles = daemonDir.entryList({QStringLiteral("*.json")}, QDir::Files);
         for (const QString &fileName : jsonFiles) {
+#ifndef Q_OS_MACOS
             if (fileName.startsWith(QStringLiteral("hub_"), Qt::CaseInsensitive) &&
                 fileName.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
                 const QString portPart = fileName.mid(4, fileName.length() - 9);
@@ -2969,6 +3009,7 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
                     continue;
                 }
             }
+#endif
 
             QFile file(daemonDir.filePath(fileName));
             if (!file.open(QIODevice::ReadOnly)) {
@@ -2983,6 +3024,12 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
             }
 
             uint32_t matchedPid = 0;
+#ifdef Q_OS_MACOS
+            if (info->pid > 0 && (info->httpPort > 0 || info->httpsPort > 0) &&
+                (kill(static_cast<pid_t>(info->pid), 0) == 0 || errno == EPERM)) {
+                matchedPid = info->pid;
+            }
+#else
             if (info->pid > 0 && alivePids.contains(info->pid) &&
                 pidOwnsAnyDiscoveryPort(info->pid, info->httpPort, info->httpsPort)) {
                 matchedPid = info->pid;
@@ -2991,6 +3038,7 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
             } else if (info->httpPort > 0 && candidatePortToPid.contains(info->httpPort)) {
                 matchedPid = candidatePortToPid.value(info->httpPort);
             }
+#endif
 
             if (matchedPid == 0) {
                 continue;
@@ -3229,7 +3277,7 @@ bool AntigravityPollerWorker::persistSidecarQuotas(const UserStatusParseResult &
     bool foundMatch = false;
 
     for (const auto &snap : snapshots) {
-        if (snap.accountEmail.compare(userStatus.email, Qt::CaseInsensitive) == 0) {
+        if (snap.isGemini() && snap.accountEmail.compare(userStatus.email, Qt::CaseInsensitive) == 0) {
             targetEmail = snap.accountEmail;
             foundMatch = true;
             break;

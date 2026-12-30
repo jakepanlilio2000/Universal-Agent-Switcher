@@ -43,6 +43,21 @@ public:
     mutable int activeReads{0};
     mutable uint32_t expectedPid{0};
     mutable QList<AntigravitySurface> reopened;
+    mutable int refreshCalls{0};
+    mutable std::function<OAuthRefreshResult(const QString &, const QString &, const QString &)> onRefreshToken;
+
+    OAuthRefreshResult refreshToken(const QString &refresh,
+                                    const QString &clientId,
+                                    const QString &clientSecret) const override
+    {
+        ++refreshCalls;
+        if (onRefreshToken) {
+            return onRefreshToken(refresh, clientId, clientSecret);
+        }
+        OAuthRefreshResult res;
+        res.errorMessage = QStringLiteral("offline fixture");
+        return res;
+    }
 
     bool read(const QString &key, QByteArray &data) const override
     {
@@ -468,12 +483,13 @@ private slots:
         refresh();
         QCOMPARE(network.requests.size(), 1);
         network.requests.takeFirst()->respond(401, {});
+        // Without a configured OAuth client, unified sign-ins keep last quota and mark idle
+        // (never falsely alarming sign_in_required or hammering Google).
         refresh();
         QVERIFY(network.requests.isEmpty());
-        const auto rejected = store.load_snapshots().front();
-        QCOMPARE(rejected.syncState, "sign_in_required");
-        QCOMPARE(rejected.geminiFiveHour.remainingFraction, 0.58);
-        QVERIFY(rejected.syncError.contains("save this sign-in again"));
+        const auto paused = store.load_snapshots().front();
+        QCOMPARE(paused.syncState, "idle");
+        QCOMPARE(paused.geminiFiveHour.remainingFraction, 0.58);
 
         // A new access token can have the same refresh token and saved key.
         session.replace("dummy-access-a", "new-access-a");
@@ -485,12 +501,33 @@ private slots:
         fresh->respond(200, response);
         QCOMPARE(store.get_profile("a@example.com")->syncState, "background");
 
+        // With an env-configured OAuth client, an expired unified sign-in renews automatically
+        // and updates the saved vault copy without touching active credentials.
+        const auto oldId = qgetenv("ANTIGRAVITY_OAUTH_CLIENT_ID");
+        const auto oldSecret = qgetenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET");
+        const auto restoreOAuthEnv = qScopeGuard([oldId, oldSecret] {
+            if (oldId.isNull()) qunsetenv("ANTIGRAVITY_OAUTH_CLIENT_ID");
+            else qputenv("ANTIGRAVITY_OAUTH_CLIENT_ID", oldId);
+            if (oldSecret.isNull()) qunsetenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET");
+            else qputenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", oldSecret);
+        });
+        qputenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "fixture-client-id");
+        qputenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "fixture-client-secret");
         session.replace("2030-", "2000-");
         vault->entries[key] = session;
         refresh();
-        QVERIFY(network.requests.isEmpty());
-        QCOMPARE(store.get_profile("a@example.com")->syncState, "sign_in_required");
-        QCOMPARE(vault->entries.value(key), session);
+        QCOMPARE(network.requests.size(), 1);
+        auto *autoRenew = network.requests.takeFirst();
+        QCOMPARE(autoRenew->url().toString(), "https://oauth2.googleapis.com/token");
+        QVERIFY(autoRenew->form.contains("client_id=fixture-client-id"));
+        QVERIFY(autoRenew->form.contains("client_secret=fixture-client-secret"));
+        autoRenew->respond(200, R"({"access_token":"renewed-unified-a","expires_in":3600})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *afterRenew = network.requests.takeFirst();
+        QCOMPARE(afterRenew->request().rawHeader("Authorization"), "Bearer renewed-unified-a");
+        afterRenew->respond(200, response);
+        QCOMPARE(store.get_profile("a@example.com")->syncState, "background");
+        QVERIFY(vault->entries.value(key).contains("renewed-unified-a"));
         QCOMPARE(vault->activeReads, 0);
         QCOMPARE(vault->preparations, 0);
     }
@@ -552,7 +589,8 @@ private slots:
         QCOMPARE(failed.syncState, "sign_in_required");
         QVERIFY(!failed.syncError.contains("private details"));
         QCOMPARE(failed.geminiFiveHour.remainingFraction, 0.72);
-        QCOMPARE(vault->entries, saved->entries);
+        QCOMPARE(vault->entries.value({}), saved->entries.value({}));
+        QVERIFY(vault->entries.value(failed.providerAccountId).contains("renewed"));
         QCOMPARE(vault->activeReads, 0);
         refresh();
         QCOMPARE(network.requests.size(), 0);

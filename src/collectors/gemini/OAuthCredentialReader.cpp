@@ -12,9 +12,12 @@
 #include <QJsonValue>
 #include <QDateTime>
 #include <QEventLoop>
+#include <QRegularExpression>
+#include <QThread>
 #include <QTimer>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <algorithm>
 #include <atomic>
 
 #ifdef Q_OS_WIN
@@ -27,6 +30,47 @@
 
 namespace {
 std::atomic<uint64_t> s_readerConnCounter{0};
+
+int64_t normalizeEpochTimestamp(int64_t val)
+{
+    if (val <= 0) {
+        return 0;
+    }
+    return val > 1000000000000LL ? (val / 1000) : val;
+}
+
+QVector<OAuthClientPair> loadEnvOAuthClients()
+{
+    QVector<OAuthClientPair> out;
+    auto appendUnique = [&](const QString &id, const QString &secret) {
+        const QString cleanId = id.trimmed();
+        const QString cleanSecret = secret.trimmed();
+        if (cleanId.isEmpty()) {
+            return;
+        }
+        for (const auto &existing : out) {
+            if (existing.clientId == cleanId && existing.clientSecret == cleanSecret) {
+                return;
+            }
+        }
+        out.push_back({cleanId, cleanSecret});
+    };
+
+    const QString singleId = qEnvironmentVariable("ANTIGRAVITY_OAUTH_CLIENT_ID").trimmed();
+    const QString singleSecret = qEnvironmentVariable("ANTIGRAVITY_OAUTH_CLIENT_SECRET").trimmed();
+    if (!singleId.isEmpty()) {
+        appendUnique(singleId, singleSecret);
+    }
+
+    const QString rawList = qEnvironmentVariable("ANTIGRAVITY_OAUTH_CLIENTS");
+    for (const QString &entry : rawList.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const QStringList parts = entry.split(QLatin1Char('|'));
+        if (parts.size() >= 3) {
+            appendUnique(parts[1], parts[2]);
+        }
+    }
+    return out;
+}
 
 void searchJsonObjectForTokens(const QJsonObject &obj, ExtractedOAuthCredentials &creds)
 {
@@ -103,27 +147,52 @@ void searchJsonObjectForTokens(const QJsonObject &obj, ExtractedOAuthCredentials
                 creds.email = extractedEmail;
             }
         }
+        if (creds.email.isEmpty() && obj.contains(QStringLiteral("id_token_email"))) {
+            const QString val = obj.value(QStringLiteral("id_token_email")).toString().trimmed();
+            if (!val.isEmpty()) {
+                creds.email = val;
+            }
+        }
     }
 
-    if (obj.contains(QStringLiteral("expires_at"))) {
-        const int64_t val = obj.value(QStringLiteral("expires_at")).toInteger();
+    if (obj.contains(QStringLiteral("expiry"))) {
+        const QJsonValue expiryVal = obj.value(QStringLiteral("expiry"));
+        if (expiryVal.isString()) {
+            const int64_t parsed = OAuthCredentialReader::parseIsoExpiryEpoch(expiryVal.toString());
+            if (parsed > 0) {
+                creds.expiresAt = parsed;
+            }
+        } else if (expiryVal.isDouble()) {
+            const int64_t val = normalizeEpochTimestamp(expiryVal.toInteger());
+            if (val > 0) {
+                creds.expiresAt = val;
+            }
+        }
+    } else if (obj.contains(QStringLiteral("expires_at"))) {
+        const QJsonValue valObj = obj.value(QStringLiteral("expires_at"));
+        const int64_t val = valObj.isString()
+            ? OAuthCredentialReader::parseIsoExpiryEpoch(valObj.toString())
+            : normalizeEpochTimestamp(valObj.toInteger());
         if (val > 0) {
             creds.expiresAt = val;
         }
     } else if (obj.contains(QStringLiteral("expiresAt"))) {
-        const int64_t val = obj.value(QStringLiteral("expiresAt")).toInteger();
+        const QJsonValue valObj = obj.value(QStringLiteral("expiresAt"));
+        const int64_t val = valObj.isString()
+            ? OAuthCredentialReader::parseIsoExpiryEpoch(valObj.toString())
+            : normalizeEpochTimestamp(valObj.toInteger());
         if (val > 0) {
             creds.expiresAt = val;
         }
     } else if (obj.contains(QStringLiteral("expiry_date"))) {
-        const int64_t ms = obj.value(QStringLiteral("expiry_date")).toInteger();
-        if (ms > 0) {
-            creds.expiresAt = ms > 1000000000000LL ? (ms / 1000) : ms;
+        const int64_t val = normalizeEpochTimestamp(obj.value(QStringLiteral("expiry_date")).toInteger());
+        if (val > 0) {
+            creds.expiresAt = val;
         }
     } else if (obj.contains(QStringLiteral("expiryDate"))) {
-        const int64_t ms = obj.value(QStringLiteral("expiryDate")).toInteger();
-        if (ms > 0) {
-            creds.expiresAt = ms > 1000000000000LL ? (ms / 1000) : ms;
+        const int64_t val = normalizeEpochTimestamp(obj.value(QStringLiteral("expiryDate")).toInteger());
+        if (val > 0) {
+            creds.expiresAt = val;
         }
     }
 
@@ -490,6 +559,59 @@ QString OAuthCredentialReader::extractClientFromIdToken(const QString &jwt)
     return client.isEmpty() ? claims.value(QStringLiteral("aud")).toString() : client;
 }
 
+int64_t OAuthCredentialReader::parseIsoExpiryEpoch(const QString &isoStr)
+{
+    QString cleaned = isoStr.trimmed();
+    if (cleaned.isEmpty()) {
+        return 0;
+    }
+    // Truncate RFC3339 fractional seconds beyond 3 digits (e.g. Go nanosecond timestamps).
+    static const QRegularExpression subMsRe(QStringLiteral(R"((\.\d{3})\d+(?=[Zz+\-]|$))"));
+    cleaned.replace(subMsRe, QStringLiteral("\\1"));
+
+    QDateTime dt = QDateTime::fromString(cleaned, Qt::ISODateWithMs);
+    if (!dt.isValid()) {
+        dt = QDateTime::fromString(cleaned, Qt::ISODate);
+    }
+    return dt.isValid() ? dt.toUTC().toSecsSinceEpoch() : 0;
+}
+
+QVector<OAuthClientPair> OAuthCredentialReader::oauthClientCandidates(const QString &preferredClientId,
+                                                                      const QString &preferredClientSecret)
+{
+    const auto envClients = loadEnvOAuthClients();
+    QVector<OAuthClientPair> out;
+    auto appendUnique = [&](const QString &id, const QString &secret) {
+        const QString cleanId = id.trimmed();
+        if (cleanId.isEmpty()) {
+            return;
+        }
+        QString resolvedSecret = secret.trimmed();
+        if (resolvedSecret.isEmpty()) {
+            for (const auto &envPair : envClients) {
+                if (envPair.clientId == cleanId && !envPair.clientSecret.isEmpty()) {
+                    resolvedSecret = envPair.clientSecret;
+                    break;
+                }
+            }
+        }
+        for (const auto &existing : out) {
+            if (existing.clientId == cleanId && existing.clientSecret == resolvedSecret) {
+                return;
+            }
+        }
+        out.push_back({cleanId, resolvedSecret});
+    };
+
+    if (!preferredClientId.trimmed().isEmpty()) {
+        appendUnique(preferredClientId, preferredClientSecret);
+    }
+    for (const auto &envPair : envClients) {
+        appendUnique(envPair.clientId, envPair.clientSecret);
+    }
+    return out;
+}
+
 ExtractedOAuthCredentials OAuthCredentialReader::readCredentialsFromUserDir(const QString &agUserDir)
 {
     ExtractedOAuthCredentials creds;
@@ -641,6 +763,8 @@ QNetworkReply *OAuthCredentialReader::requestTokenRefresh(QNetworkAccessManager 
 {
     QNetworkRequest request(QUrl(QStringLiteral("https://oauth2.googleapis.com/token")));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     const QString activeClientId = clientId.isEmpty()
         ? QStringLiteral("764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com")
@@ -651,6 +775,110 @@ QNetworkReply *OAuthCredentialReader::requestTokenRefresh(QNetworkAccessManager 
         form += "&client_secret=" + QUrl::toPercentEncoding(clientSecret);
     }
     return manager.post(request, form);
+}
+
+OAuthRefreshResult OAuthCredentialReader::refreshOAuthTokenWithFallback(QNetworkAccessManager &manager,
+                                                                        const QString &refreshToken,
+                                                                        const QString &clientId,
+                                                                        const QString &clientSecret,
+                                                                        bool retryOnInvalidGrant,
+                                                                        int timeoutMs,
+                                                                        bool allowDefaultClient)
+{
+    OAuthRefreshResult finalResult;
+    if (refreshToken.trimmed().isEmpty()) {
+        finalResult.invalidGrant = true;
+        finalResult.errorMessage = QStringLiteral("Missing refresh token");
+        return finalResult;
+    }
+
+    auto candidates = oauthClientCandidates(clientId, clientSecret);
+    if (candidates.isEmpty()) {
+        if (allowDefaultClient) {
+            candidates.push_back({QString(), clientSecret.trimmed()});
+        } else {
+            finalResult.invalidClient = true;
+            finalResult.errorCode = QStringLiteral("missing_client");
+            finalResult.errorMessage = QStringLiteral("OAuth client details not configured");
+            return finalResult;
+        }
+    }
+
+    auto executeOnce = [&](const OAuthClientPair &pair) -> OAuthRefreshResult {
+        OAuthRefreshResult res;
+        QNetworkReply *reply = requestTokenRefresh(manager, refreshToken, pair.clientId, pair.clientSecret);
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        timer.start(timeoutMs);
+        loop.exec();
+
+        const bool finished = reply->isFinished();
+        res.httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = finished && reply->isOpen() ? reply->readAll() : QByteArray();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        if (!finished) {
+            reply->abort();
+        }
+        reply->deleteLater();
+
+        if (!finished) {
+            res.errorMessage = QStringLiteral("Token refresh timed out");
+            return res;
+        }
+        const QJsonObject root = QJsonDocument::fromJson(body).object();
+        if (netErr == QNetworkReply::NoError && res.httpStatus >= 200 && res.httpStatus < 300) {
+            const QString token = root.value(QStringLiteral("access_token")).toString().trimmed();
+            const int64_t expiresIn = root.value(QStringLiteral("expires_in")).toInteger(3600);
+            if (!token.isEmpty() && expiresIn > 0) {
+                res.accessToken = token;
+                res.refreshToken = root.value(QStringLiteral("refresh_token")).toString().trimmed();
+                res.expiresAt = QDateTime::currentSecsSinceEpoch() + (std::min<int64_t>)(expiresIn, 86400);
+                res.success = true;
+                return res;
+            }
+            res.errorMessage = QStringLiteral("Invalid token response");
+            return res;
+        }
+
+        res.errorCode = root.value(QStringLiteral("error")).toString().trimmed().toLower();
+        res.errorMessage = errStr.isEmpty()
+            ? QStringLiteral("HTTP %1").arg(res.httpStatus)
+            : errStr;
+        if (res.errorCode == QStringLiteral("invalid_client") ||
+            res.errorCode == QStringLiteral("unauthorized_client")) {
+            res.invalidClient = true;
+        } else if (res.errorCode == QStringLiteral("invalid_grant") ||
+                   res.httpStatus == 401 ||
+                   res.httpStatus == 403 ||
+                   (res.httpStatus == 400 && res.errorCode != QStringLiteral("invalid_request"))) {
+            res.invalidGrant = true;
+        }
+        return res;
+    };
+
+    for (int i = 0; i < candidates.size(); ++i) {
+        OAuthRefreshResult attempt = executeOnce(candidates[i]);
+        if (attempt.success) {
+            return attempt;
+        }
+        if (attempt.invalidGrant && retryOnInvalidGrant &&
+            attempt.errorCode == QStringLiteral("invalid_grant")) {
+            QThread::msleep(500);
+            attempt = executeOnce(candidates[i]);
+            if (attempt.success) {
+                return attempt;
+            }
+        }
+        finalResult = attempt;
+        if (!attempt.invalidClient) {
+            break;
+        }
+    }
+    return finalResult;
 }
 
 QString OAuthCredentialReader::exchangeRefreshToken(QNetworkAccessManager *manager,
@@ -675,49 +903,18 @@ QString OAuthCredentialReader::exchangeRefreshToken(QNetworkAccessManager *manag
         return QString();
     }
 
-    QNetworkReply *reply = requestTokenRefresh(*manager, refreshToken, clientId, clientSecret);
-
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-
-    timer.start(5000);
-    loop.exec();
-
-    QString accessToken;
-    const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-
-    if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
-        const QByteArray responseBytes = reply->readAll();
-        QJsonParseError parseError;
-        const QJsonDocument doc = QJsonDocument::fromJson(responseBytes, &parseError);
-        if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
-            const QJsonObject root = doc.object();
-            accessToken = root.value(QStringLiteral("access_token")).toString();
-            const int64_t expiresIn = root.value(QStringLiteral("expires_in")).toInteger(3600);
-            const int64_t nowSec = QDateTime::currentDateTimeUtc().toSecsSinceEpoch();
-            outExpiresAt = nowSec + expiresIn;
-        } else if (outError) {
-            *outError = QStringLiteral("Invalid token response");
-        }
-    } else {
-        if (!reply->isFinished()) {
-            reply->abort();
-            if (outError) {
-                *outError = QStringLiteral("Token refresh timed out");
-            }
-        } else if (outError) {
-            *outError = reply->errorString();
-        }
-        if (statusCode == 400 || statusCode == 401) {
-            outRequiresSignIn = true;
-        }
+    const OAuthRefreshResult refreshed = refreshOAuthTokenWithFallback(
+        *manager, refreshToken, clientId, clientSecret,
+        /*retryOnInvalidGrant=*/false, 5000, /*allowDefaultClient=*/true);
+    if (refreshed.success) {
+        outExpiresAt = refreshed.expiresAt;
+        return refreshed.accessToken;
     }
-
-    reply->deleteLater();
-    return accessToken;
+    outRequiresSignIn = refreshed.invalidGrant;
+    if (outError) {
+        *outError = refreshed.errorMessage;
+    }
+    return QString();
 }
 
 TokenFetchResult OAuthCredentialReader::getAccessToken(const QString &agUserDir, const QString &accountEmail)
