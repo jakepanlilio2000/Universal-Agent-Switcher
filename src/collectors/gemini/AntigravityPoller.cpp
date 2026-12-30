@@ -2,6 +2,7 @@
 #include "collectors/gemini/AntigravityQuotaClient.hpp"
 #include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "core/QuotaPreferences.hpp"
+#include "collectors/claude/ClaudeUsageClient.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
 #include "core/IdeLauncher.hpp"
@@ -1860,6 +1861,7 @@ void AntigravityPollerWorker::start()
         connect(m_backgroundPollTimer, &QTimer::timeout, this, [this] {
             // A delayed previous poll must not cause the next scheduled refresh to be skipped.
             m_forceCodexPollNow = true;
+            m_forceClaudePollNow = true;
             performBackgroundPoll();
         });
     }
@@ -1928,6 +1930,7 @@ void AntigravityPollerWorker::poll_now()
     m_sshBackoffUntilEpoch.clear();
     m_forceRemoteSshNow = true;
     m_forceCodexPollNow = true;
+    m_forceClaudePollNow = true;
     if (m_localPollInProgress) {
         m_pendingLocalPoll = true;
         m_pendingBackgroundPoll = true;
@@ -2412,6 +2415,19 @@ void AntigravityPollerWorker::performLocalPoll()
         newLiveSessions.insert(codexKeyLower, codexSession);
     }
 
+    if (m_store) {
+        const QString selectedClaudeKey = ClaudeUsageClient::selectedProfileKey(*m_store);
+        if (!selectedClaudeKey.isEmpty()) {
+            const QString claudeKeyLower = selectedClaudeKey.toLower();
+            newActiveEmails.insert(claudeKeyLower);
+            LiveAccountSession claudeSession;
+            claudeSession.accountEmail = selectedClaudeKey;
+            claudeSession.surface = QStringLiteral("claude_cli");
+            claudeSession.surfaces.append(QStringLiteral("claude_cli"));
+            newLiveSessions.insert(claudeKeyLower, claudeSession);
+        }
+    }
+
     m_localLiveSessions = std::move(newLiveSessions);
     publishMergedLiveSessions();
 
@@ -2545,6 +2561,27 @@ void AntigravityPollerWorker::performBackgroundPoll()
     if (codexUpdated) {
         emit quotas_updated();
         emit codex_quotas_updated();
+    }
+
+    const bool forceClaude = m_forceClaudePollNow;
+    m_forceClaudePollNow = false;
+    bool claudeUpdated = false;
+    QStringList newClaudeKeys;
+    ClaudeUsageClient::syncProfilesAndUsage(
+        *m_store,
+        *m_networkManager,
+        forceClaude,
+        intervalSecs,
+        m_lastClaudeNetworkPollEpoch,
+        m_claudeRetryAfter,
+        claudeUpdated,
+        newClaudeKeys
+    );
+    for (const QString &addedKey : std::as_const(newClaudeKeys)) {
+        emit profile_auto_added(addedKey);
+    }
+    if (claudeUpdated) {
+        emit quotas_updated();
     }
     m_backgroundPollInProgress = false;
     if (m_running && m_pendingBackgroundPoll) {

@@ -1,10 +1,14 @@
 #include "ui/accounts/ClaudeAccountsWidget.hpp"
+#include "collectors/claude/ClaudeUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
 #include "core/IdeLauncher.hpp"
 #include "core/QuotaStore.hpp"
+#include "core/timezone_reset.h"
 #include "ui/dashboard/ThemePalette.hpp"
 
+#include <QDateTime>
 #include <QDir>
+#include <QHash>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -19,6 +23,8 @@
 #include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 const QString accountsSetting = QStringLiteral("claude_accounts");
@@ -46,9 +52,11 @@ ClaudeAccountsWidget::ClaudeAccountsWidget(std::shared_ptr<QuotaStore> store, QW
 
     m_list = new QTreeWidget(this);
     m_list->setAccessibleName(QStringLiteral("Saved Claude Code accounts"));
-    m_list->setHeaderLabels({QStringLiteral("Account"), QStringLiteral("Selection")});
+    m_list->setHeaderLabels({QStringLiteral("Account"), QStringLiteral("5h Quota"), QStringLiteral("7d Quota"), QStringLiteral("Selection")});
     m_list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_list->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     m_list->setRootIsDecorated(false);
     m_list->setUniformRowHeights(true);
     m_list->setMinimumHeight(108);
@@ -120,14 +128,49 @@ QString ClaudeAccountsWidget::selectedId() const
 
 void ClaudeAccountsWidget::refreshList()
 {
+    QHash<QString, ProfileSnapshot> snapshotsByKey;
+    if (m_store) {
+        for (const auto &snap : m_store->load_snapshots()) {
+            if (snap.isClaude()) {
+                snapshotsByKey.insert(snap.accountEmail.toLower(), snap);
+            }
+        }
+    }
+
+    const int64_t nowSec = QDateTime::currentSecsSinceEpoch();
+    auto formatWindow = [nowSec](const QuotaWindowSnapshot &win) -> QString {
+        if (!win.hasData) {
+            return QStringLiteral("--");
+        }
+        const int pct = std::clamp(static_cast<int>(std::lround(win.remainingFraction * 100.0)), 0, 100);
+        QString text = QStringLiteral("%1%").arg(pct);
+        if (!win.resetTimeIso.isEmpty()) {
+            const QDateTime resetDt = QDateTime::fromString(win.resetTimeIso, Qt::ISODate);
+            if (resetDt.isValid()) {
+                const int64_t secsLeft = resetDt.toUTC().toSecsSinceEpoch() - nowSec;
+                if (secsLeft > 0) {
+                    text += QStringLiteral(" (%1)").arg(TimezoneReset::formatCompactRemaining(secsLeft));
+                }
+            }
+        }
+        return text;
+    };
+
     const QString selected = m_accounts.value(QStringLiteral("selected")).toString();
     m_list->clear();
     for (const auto &value : m_accounts.value(QStringLiteral("profiles")).toArray()) {
         const auto profile = value.toObject();
         const QString id = profile.value(QStringLiteral("id")).toString();
         const QString label = profile.value(QStringLiteral("label")).toString();
+        const QString keyLower = ClaudeParser::buildProfileKey(id).toLower();
+        const auto snapIt = snapshotsByKey.constFind(keyLower);
+        const QString fiveHourText = snapIt != snapshotsByKey.constEnd()
+            ? formatWindow(snapIt->geminiFiveHour) : QStringLiteral("--");
+        const QString sevenDayText = snapIt != snapshotsByKey.constEnd()
+            ? formatWindow(snapIt->geminiWeekly) : QStringLiteral("--");
         const bool isSelected = !id.isEmpty() && id == selected;
-        auto *item = new QTreeWidgetItem(m_list, {label, isSelected ? QStringLiteral("Last opened") : QString()});
+        auto *item = new QTreeWidgetItem(m_list, {label, fiveHourText, sevenDayText,
+                                                  isSelected ? QStringLiteral("Last opened") : QString()});
         item->setData(0, Qt::UserRole, id);
         item->setToolTip(0, QDir::toNativeSeparators(profile.value(QStringLiteral("dir")).toString()));
         if (isSelected) {
@@ -180,6 +223,10 @@ void ClaudeAccountsWidget::addAccount()
                                 {QStringLiteral("dir"), dir}});
     accounts.insert(QStringLiteral("profiles"), profiles);
     if (save(accounts)) {
+        if (m_store) {
+            m_store->undismiss_claude_account(dir);
+            m_store->upsert_claude_profile(ClaudeParser::buildProfileKey(id), label, QString(), id, dir, QString());
+        }
         m_list->setCurrentItem(m_list->topLevelItem(m_list->topLevelItemCount() - 1));
         launchSelected(true);
     }
@@ -187,17 +234,46 @@ void ClaudeAccountsWidget::addAccount()
 
 void ClaudeAccountsWidget::useCurrentLogin()
 {
+    const QString dir = DefaultPaths::defaultClaudeHome();
+    for (const auto &value : m_accounts.value(QStringLiteral("profiles")).toArray()) {
+        if (QDir::fromNativeSeparators(value.toObject().value(QStringLiteral("dir")).toString())
+                .compare(QDir::fromNativeSeparators(dir), Qt::CaseInsensitive) == 0) {
+            m_message->setText(QStringLiteral("Your current Claude Code account is already listed."));
+            return;
+        }
+    }
+
+    auto commitImported = [this, dir](const QString &email, const QString &detectedTier) {
+        const QString label = email.isEmpty() ? QStringLiteral("Current Claude Code account") : email;
+        const QString id = QStringLiteral("default");
+        auto accounts = m_accounts;
+        auto profiles = accounts.value(QStringLiteral("profiles")).toArray();
+        profiles.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label},
+                                    {QStringLiteral("dir"), dir}});
+        accounts.insert(QStringLiteral("profiles"), profiles);
+        if (accounts.value(QStringLiteral("selected")).toString().isEmpty()) {
+            accounts.insert(QStringLiteral("selected"), id);
+        }
+        if (m_store) {
+            m_store->undismiss_claude_account(dir);
+            m_store->upsert_claude_profile(ClaudeParser::buildProfileKey(id), label, email, id, dir, detectedTier);
+        }
+        if (save(accounts)) {
+            m_list->setCurrentItem(m_list->topLevelItem(m_list->topLevelItemCount() - 1));
+            m_message->setText(QStringLiteral("Added your current Claude Code account."));
+        }
+    };
+
+    const ClaudeAuthSnapshot localAuth = ClaudeUsageClient::readAuthForDir(dir);
+    if (localAuth.valid) {
+        commitImported(localAuth.email, ClaudeParser::normalizeTier(localAuth.subscriptionType, localAuth.rateLimitTier));
+        return;
+    }
+
     const QString executable = IdeLauncher::findClaudeCliExecutable();
     if (executable.isEmpty()) {
         m_message->setText(QStringLiteral("Install Claude Code to add an account."));
         return;
-    }
-    const QString dir = DefaultPaths::defaultClaudeHome();
-    for (const auto &value : m_accounts.value(QStringLiteral("profiles")).toArray()) {
-        if (QDir::fromNativeSeparators(value.toObject().value(QStringLiteral("dir")).toString()) == QDir::fromNativeSeparators(dir)) {
-            m_message->setText(QStringLiteral("Your current Claude Code account is already listed."));
-            return;
-        }
     }
 
     m_useCurrent->setEnabled(false);
@@ -211,7 +287,7 @@ void ClaudeAccountsWidget::useCurrentLogin()
             process->deleteLater();
         }
     });
-    connect(process, &QProcess::finished, this, [this, process, dir](int code, QProcess::ExitStatus status) {
+    connect(process, &QProcess::finished, this, [this, process, commitImported](int code, QProcess::ExitStatus status) {
         m_useCurrent->setEnabled(true);
         const auto result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
         process->deleteLater();
@@ -220,20 +296,20 @@ void ClaudeAccountsWidget::useCurrentLogin()
             return;
         }
         const QString email = result.value(QStringLiteral("email")).toString();
-        const QString label = email.isEmpty() ? QStringLiteral("Current Claude Code account") : email;
-        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        auto accounts = m_accounts;
-        auto profiles = accounts.value(QStringLiteral("profiles")).toArray();
-        profiles.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label},
-                                    {QStringLiteral("dir"), dir}});
-        accounts.insert(QStringLiteral("profiles"), profiles);
-        if (save(accounts)) {
-            m_list->setCurrentItem(m_list->topLevelItem(m_list->topLevelItemCount() - 1));
-            m_message->setText(QStringLiteral("Added your current Claude Code account."));
-        }
+        const QString sub = result.value(QStringLiteral("subscriptionType")).toString();
+        commitImported(email, ClaudeParser::normalizeTier(sub, QString()));
     });
     QTimer::singleShot(10000, process, [process]() { process->kill(); });
-    process->start(executable, {QStringLiteral("auth"), QStringLiteral("status"), QStringLiteral("--json")});
+#ifdef Q_OS_WIN
+    if (executable.endsWith(QStringLiteral(".cmd"), Qt::CaseInsensitive) ||
+        executable.endsWith(QStringLiteral(".bat"), Qt::CaseInsensitive)) {
+        process->start(QStringLiteral("cmd.exe"),
+                       {QStringLiteral("/c"), executable, QStringLiteral("auth"), QStringLiteral("status"), QStringLiteral("--json")});
+    } else
+#endif
+    {
+        process->start(executable, {QStringLiteral("auth"), QStringLiteral("status"), QStringLiteral("--json")});
+    }
 }
 
 void ClaudeAccountsWidget::launchSelected(bool signIn)
@@ -273,18 +349,11 @@ void ClaudeAccountsWidget::removeSelected()
         != QMessageBox::Yes) {
         return;
     }
-    auto accounts = m_accounts;
-    QJsonArray kept;
-    for (const auto &value : accounts.value(QStringLiteral("profiles")).toArray()) {
-        if (value.toObject().value(QStringLiteral("id")).toString() != id) {
-            kept.append(value);
-        }
-    }
-    accounts.insert(QStringLiteral("profiles"), kept);
-    if (accounts.value(QStringLiteral("selected")).toString() == id) {
-        accounts.remove(QStringLiteral("selected"));
-    }
-    if (save(accounts)) {
+    if (m_store && ClaudeUsageClient::removeAccount(*m_store, id)) {
+        reloadAccounts();
+        emit accountsChanged();
         m_message->setText(QStringLiteral("Account removed from the list."));
+    } else {
+        m_message->setText(QStringLiteral("Could not update the saved Claude Code accounts."));
     }
 }

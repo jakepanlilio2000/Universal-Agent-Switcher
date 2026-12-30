@@ -69,7 +69,7 @@ For another CPU, older runtime, or custom Linux system, [build against your dist
 | --- | --- |
 | **Codex** | Sign in with ChatGPT, save the current sign-in, or import `auth.json`. Switching sets the default for new sessions. Restart existing sessions to apply the change. |
 | **Gemini** | Track Antigravity quota, switch saved accounts, or route Gemini CLI requests through an available profile with the bundled `gemini-pool` utility. |
-| **Claude Code** | Save an existing sign-in or add another account. Each saved profile opens Claude Code in its own configuration directory. |
+| **Claude Code** | Automatically detects your default Claude Code login or adds separate accounts in isolated `CLAUDE_CONFIG_DIR` folders. Shows 5-hour and 7-day remaining quotas with reset countdowns, renews expired OAuth tokens automatically, and launches sessions from the dashboard or tray menu. |
 
 Open **Settings → General** to set the refresh interval or enable automatic Codex switching. The threshold is the percentage **remaining in the 5-hour window**. At 10%, for example, a fresh reading of 10% or less triggers a switch. An exhausted 7-day limit also triggers a switch. Set the threshold to 0% to switch only on exhaustion.
 
@@ -103,7 +103,7 @@ Save and Switch run locally. The switcher keeps each saved sign-in in Windows Cr
 
 On Windows, the switcher selects the [unified Antigravity session](https://aiswitcher.dev/docs/supported-tools/) when `~/.gemini/antigravity-unified-session` exists, unless `AGY_UNIFIED_LOGIN` is set to `false`, `off` or `0`. Otherwise it selects the legacy session. The other session may belong to a different account and is left alone. This follows the default for agy 1.5.30 and later. For older CLI versions, make sure the switcher and CLI use the same sign-in mode before switching.
 
-The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. The Save and Switch actions send no tokens for verification. Antigravity handles its own session renewal. If the client asks you to sign in again, do so and save the updated sign-in. The switcher won't replace an unsaved active account, so save that one first. By default, quota tracking uses the live client or configured profile folder.
+The switcher checks the email in the local ID token when available. Otherwise it relies on the email you confirm. While Antigravity is running, the switcher mirrors newly refreshed or rotated active tokens back into the matching saved vault entry so saved copies stay current and switching preserves the latest login. Before swapping credentials, it closes running Antigravity App/IDE windows and lingering Antigravity language-server processes and recovers corrupted zeroed state files. The switcher won't replace an unsaved active account, so save that one first. By default, quota tracking uses the live client or configured profile folder.
 
 ### Background quota refresh for saved Antigravity accounts on Windows
 
@@ -113,9 +113,9 @@ Turn on **Settings → General → Antigravity switching → Refresh all saved A
 
 The switcher checks saved accounts when you enable the option, on startup, after saving a sign-in and at the **Background refresh** interval. Use **Refresh** for an immediate check. Accounts already reporting live quota keep their live readings. Inactive cards show **Background** and the age of the last successful refresh.
 
-This option lets the switcher use each saved sign-in with Google's quota service and request renewed access from Google when needed. Renewed access tokens stay in memory. Quota checks leave your current desktop, IDE and CLI sign-ins unchanged and never open or close a client. Rate limits and failures affect only the account being checked.
+This option lets the switcher use each saved sign-in with Google's quota service (with automatic fallback across quota endpoints) and request renewed access from Google when OAuth client details are available (either embedded in the sign-in or configured via `ANTIGRAVITY_OAUTH_CLIENT_ID` / `ANTIGRAVITY_OAUTH_CLIENT_SECRET` / `ANTIGRAVITY_OAUTH_CLIENTS`). Renewed tokens are persisted back to the switcher's own saved vault copy while leaving your current desktop, IDE, and CLI sign-ins untouched. Rate limits and failures affect only the account being checked.
 
-Some unified sign-ins lack the OAuth client details needed for renewal. For these accounts, background refresh works only while the saved access token is valid. On expiry or rejected renewal, the card keeps its last reading and shows **Sign in required**. Refresh access in Antigravity and save the current sign-in again to resume checks. The switcher skips repeated attempts with the same rejected token.
+When a unified sign-in has no OAuth client credentials configured for headless renewal and its short-lived access token expires, the card keeps its last known quota reading in an idle saved state without falsely locking out switching; Antigravity renews its access automatically the next time you switch to it. Only an explicitly revoked refresh token marks the card **Sign in required**.
 
 ### Automatic Antigravity switching on Windows
 

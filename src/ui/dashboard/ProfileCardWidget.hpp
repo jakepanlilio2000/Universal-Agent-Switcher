@@ -90,6 +90,7 @@ private:
     QString m_accountStructure;
     QString m_workspaceName;
     bool m_needsCodexSignIn{false};
+    bool m_needsClaudeSignIn{false};
     bool m_signInSaved{false};
     bool m_isLive{false};
     QString m_themeId{QStringLiteral("black_chroma")};

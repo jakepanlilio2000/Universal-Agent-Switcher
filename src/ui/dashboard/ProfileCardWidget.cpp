@@ -142,7 +142,12 @@ ProfileCardWidget::ProfileCardWidget(QWidget *parent)
     ));
     connect(m_actionBtn, &QPushButton::clicked, this, [this]() {
         const bool isCodex = (m_provider == QStringLiteral("codex"));
-        if (m_needsCodexSignIn) {
+        const bool isClaude = (m_provider == QStringLiteral("claude"));
+        if (isClaude) {
+            emit switchProfileRequested(
+                m_accountEmail,
+                m_needsClaudeSignIn ? QStringLiteral("claude_signin") : QStringLiteral("claude_open"));
+        } else if (m_needsCodexSignIn) {
             emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_signin"));
         } else if (isCodex && m_isLive && m_liveSurface.isEmpty()) {
             emit switchProfileRequested(m_accountEmail, QStringLiteral("codex_cli"));
@@ -383,6 +388,7 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
     const auto &palette = WidgetThemes::paletteForId(m_themeId);
     const bool mono = palette.monochrome;
     const bool isCodex = (m_provider == QStringLiteral("codex"));
+    const bool isClaude = (m_provider == QStringLiteral("claude"));
 
     if (m_providerBadge) {
         if (isCodex) {
@@ -397,6 +403,15 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
                     ? QStringLiteral("ChatGPT / Codex Team Workspace")
                     : QStringLiteral("ChatGPT / Codex Personal Account")
             );
+            m_providerBadge->show();
+        } else if (isClaude) {
+            m_providerBadge->setText(QStringLiteral("CLAUDE"));
+            m_providerBadge->setStyleSheet(
+                mono
+                    ? QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 4px; border-radius: 7px; background-color: #3F3F46; color: #FAFAFA;")
+                    : QStringLiteral("font-weight: 700; font-size: 8px; padding: 1px 4px; border-radius: 7px; background-color: #9A3412; color: #FFEDD5;")
+            );
+            m_providerBadge->setToolTip(QStringLiteral("Claude Code Account"));
             m_providerBadge->show();
         } else {
             m_providerBadge->hide();
@@ -423,6 +438,10 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
             tierText = QStringLiteral("ENT");
             tierBg = mono ? QStringLiteral("#27272A") : QStringLiteral("#4C1D95");
             tierFg = mono ? QStringLiteral("#F4F4F5") : QStringLiteral("#EDE9FE");
+        } else if (m_effectiveTier == QStringLiteral("max")) {
+            tierText = QStringLiteral("MAX");
+            tierBg = mono ? QStringLiteral("#27272A") : QStringLiteral("#6D28D9");
+            tierFg = mono ? QStringLiteral("#F4F4F5") : QStringLiteral("#F3E8FF");
         } else if (m_effectiveTier == QStringLiteral("team")) {
             tierText = QStringLiteral("TEAM");
             tierBg = mono ? QStringLiteral("#27272A") : QStringLiteral("#3730A3");
@@ -465,7 +484,7 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
     }
 
     if (m_badgeStatus) {
-        if (m_needsCodexSignIn || (!m_agHasData && m_syncState == QStringLiteral("sign_in_required"))) {
+        if (m_needsCodexSignIn || m_needsClaudeSignIn || m_syncState == QStringLiteral("sign_in_required")) {
             m_badgeStatus->setText(QStringLiteral("SIGN IN"));
             m_badgeStatus->setStyleSheet(
                 mono
@@ -506,7 +525,8 @@ void ProfileCardWidget::applyDynamicWidgetStyles()
     }
 
     if (m_actionBtn && m_surfaceMenuBtn) {
-        const bool showMenu = !m_isLive || m_liveSurfaces.size() >= 2 || isCodex;
+        // Always keep the account action menu accessible (including Save current Antigravity sign-in on live cards).
+        const bool showMenu = true;
         QString btnBg;
         QString btnBorder;
         QString btnText;
@@ -604,9 +624,12 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
     Q_UNUSED(nextResetEpoch);
 
     const bool isCodex = snapshot.isCodex();
+    const bool isClaude = snapshot.isClaude();
     m_needsCodexSignIn = snapshot.needsCodexSignIn();
+    m_needsClaudeSignIn = isClaude && snapshot.syncState == QStringLiteral("sign_in_required");
     m_signInSaved = snapshot.hasAntigravitySignIn();
-    m_provider = isCodex ? QStringLiteral("codex") : QStringLiteral("gemini");
+    m_provider = isCodex ? QStringLiteral("codex")
+                         : (isClaude ? QStringLiteral("claude") : QStringLiteral("gemini"));
     m_displayEmail = snapshot.visibleEmail();
     m_providerAccountId = snapshot.providerAccountId;
     m_accountStructure = snapshot.accountStructure;
@@ -633,7 +656,10 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
 
     if (m_activeBadge) {
         if (m_isLive) {
-            if (isCodex) {
+            if (isClaude) {
+                m_activeBadge->setText(QStringLiteral("SELECTED"));
+                m_activeBadge->setToolTip(QStringLiteral("Last opened Claude Code account"));
+            } else if (isCodex) {
                 if (m_liveSurfaces.size() >= 2) {
                     m_activeBadge->setText(QStringLiteral("LIVE (%1)").arg(m_liveSurfaces.size()));
                     m_activeBadge->setToolTip(QStringLiteral("Active in ChatGPT Codex App and Codex CLI"));
@@ -676,7 +702,15 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
     }
 
     if (m_actionBtn && m_surfaceMenuBtn) {
-        if (isCodex) {
+        if (isClaude) {
+            if (m_needsClaudeSignIn) {
+                m_actionBtn->setText(QStringLiteral("Sign In"));
+                m_actionBtn->setToolTip(QStringLiteral("Sign in to Claude Code for this account"));
+            } else {
+                m_actionBtn->setText(QStringLiteral("Open Claude"));
+                m_actionBtn->setToolTip(QStringLiteral("Open a new Claude Code terminal with this account"));
+            }
+        } else if (isCodex) {
             if (m_needsCodexSignIn) {
                 m_actionBtn->setText(QStringLiteral("Sign In"));
                 m_actionBtn->setToolTip(QStringLiteral("Sign in with the same ChatGPT account and workspace to reconnect this profile"));
@@ -717,7 +751,7 @@ void ProfileCardWidget::updateSnapshot(const ProfileSnapshot &snapshot,
     if (isCodex && snapshot.accountStructure == QStringLiteral("workspace") && !snapshot.displayEmail.isEmpty()) {
         titleText = QStringLiteral("%1 · %2").arg(snapshot.displayEmail, rawLabel);
     }
-    const int maxTitleLen = isCodex ? 27 : 31;
+    const int maxTitleLen = (isCodex || isClaude) ? 27 : 31;
     if (titleText.length() > maxTitleLen) {
         titleText = titleText.left(maxTitleLen - 3) + QStringLiteral("...");
     }
@@ -781,11 +815,15 @@ void ProfileCardWidget::updateCountdown()
     updateWindowMeter(m_geminiWeeklyUi, m_geminiWeekly, nowSec);
 
     const bool isCodex = m_provider == QStringLiteral("codex");
-    if ((m_isLive && !m_needsCodexSignIn) ||
-        (!isCodex && m_syncState == QStringLiteral("active"))) {
+    const bool isClaude = m_provider == QStringLiteral("claude");
+    if ((m_isLive && !m_needsCodexSignIn && !m_needsClaudeSignIn) ||
+        (!isCodex && !isClaude && m_syncState == QStringLiteral("active"))) {
         QString label;
         QString tooltip;
-        if (isCodex) {
+        if (isClaude) {
+            label = QStringLiteral("Selected");
+            tooltip = QStringLiteral("Last opened Claude Code account");
+        } else if (isCodex) {
             if (m_liveSurfaces.size() >= 2) {
                 label = QStringLiteral("Active \u00B7 App & CLI");
                 tooltip = QStringLiteral("Active in ChatGPT Codex App and Codex CLI");
@@ -910,6 +948,34 @@ void ProfileCardWidget::showSwitchSurfaceMenu()
         AntigravitySurface::Ide,
         AntigravitySurface::VsCode
     };
+
+    if (m_provider == QStringLiteral("claude")) {
+        auto *openAct = menu->addAction(QStringLiteral("Open Claude Code"));
+        connect(openAct, &QAction::triggered, this, [this, keyForAccount]() {
+            emit switchProfileRequested(keyForAccount, QStringLiteral("claude_open"));
+        });
+        auto *signInAct = menu->addAction(QStringLiteral("Sign in again…"));
+        connect(signInAct, &QAction::triggered, this, [this, keyForAccount]() {
+            emit switchProfileRequested(keyForAccount, QStringLiteral("claude_signin"));
+        });
+        menu->addSeparator();
+        auto *addAct = menu->addAction(QStringLiteral("Add another Claude Code account…"));
+        connect(addAct, &QAction::triggered, this, [this, keyForAccount]() {
+            emit switchProfileRequested(keyForAccount, QStringLiteral("claude_add"));
+        });
+        if (!email.isEmpty() && !email.startsWith(QStringLiteral("claude:"), Qt::CaseInsensitive)) {
+            auto *copyAct = menu->addAction(QStringLiteral("Copy Email"));
+            connect(copyAct, &QAction::triggered, this, [this, email]() {
+                emit copyEmailRequested(email);
+            });
+        }
+        auto *removeAct = menu->addAction(QStringLiteral("Remove Account"));
+        connect(removeAct, &QAction::triggered, this, [this, keyForAccount]() {
+            emit removeProfileRequested(keyForAccount);
+        });
+        menu->popup(m_actionBtn->mapToGlobal(QPoint(0, m_actionBtn->height() + 2)));
+        return;
+    }
 
     if (m_provider == QStringLiteral("codex")) {
         static const CodexSurface allCodexSurfaces[] = {

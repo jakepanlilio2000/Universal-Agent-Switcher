@@ -14,6 +14,7 @@ class ClaudeAccountsWidget : public QWidget {
 public:
     explicit ClaudeAccountsWidget(std::shared_ptr<QuotaStore> store, QWidget *parent = nullptr);
     void addAccount();
+    void useCurrentLogin();
     void reloadAccounts();
     void setTheme(const QString &themeId);
 
@@ -23,7 +24,6 @@ signals:
 private:
     void refreshList();
     bool save(const QJsonObject &accounts);
-    void useCurrentLogin();
     void launchSelected(bool signIn);
     void removeSelected();
     QString selectedId() const;

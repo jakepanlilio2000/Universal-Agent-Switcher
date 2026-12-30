@@ -1,4 +1,5 @@
 #include "ui/dashboard/TrayMonitorWindow.hpp"
+#include "collectors/claude/ClaudeUsageClient.hpp"
 #include "collectors/codex/CodexResetClient.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "core/DefaultPaths.hpp"
@@ -32,6 +33,7 @@
 #include <QScreen>
 #include <QCursor>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QInputDialog>
 #include <QTemporaryDir>
@@ -43,6 +45,16 @@
 namespace {
 constexpr int dashboardWidth = 448;
 const QString appTitle = QStringLiteral("Universal Agent Switcher");
+
+AntigravitySurface resolveInstalledSurface(const QString &savedValue)
+{
+    const AntigravitySurface fallback = IdeLauncher::defaultPreferredSurface();
+    const AntigravitySurface parsed = IdeLauncher::surfaceFromSetting(savedValue, fallback);
+    if (!IdeLauncher::findExecutableForSurface(parsed).isEmpty()) {
+        return parsed;
+    }
+    return fallback;
+}
 }
 
 TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
@@ -232,7 +244,7 @@ TrayMonitorWindow::TrayMonitorWindow(std::shared_ptr<QuotaStore> store,
 
     QString savedSurface;
     if (m_store->get_setting(QStringLiteral("preferred_surface"), savedSurface)) {
-        m_preferredSurface = IdeLauncher::surfaceFromSetting(savedSurface, IdeLauncher::defaultPreferredSurface());
+        m_preferredSurface = resolveInstalledSurface(savedSurface);
     } else {
         m_preferredSurface = IdeLauncher::defaultPreferredSurface();
     }
@@ -534,7 +546,15 @@ void TrayMonitorWindow::setupPopupWindow()
     mainLayout->addWidget(m_scrollArea, 1);
     m_claudeAccounts = new ClaudeAccountsWidget(m_store, this);
     m_claudeAccounts->hide();
-    mainLayout->addWidget(m_claudeAccounts, 1);
+    connect(m_claudeAccounts, &ClaudeAccountsWidget::accountsChanged, this, [this]() {
+        if (m_settingsDialog && m_settingsDialog->isVisible()) {
+            m_settingsDialog->syncAccountRows();
+        }
+        if (m_poller) {
+            m_poller->poll_now();
+        }
+        reloadQuotas();
+    });
 }
 
 void TrayMonitorWindow::setupTray()
@@ -568,18 +588,15 @@ void TrayMonitorWindow::setupTray()
 
     auto *codexMenu = m_trayMenu->addMenu(QStringLiteral("Switch Codex account"));
     auto *geminiMenu = m_trayMenu->addMenu(QStringLiteral("Switch Gemini account"));
-    connect(m_trayMenu, &QMenu::aboutToShow, this, [this, codexMenu, geminiMenu]() {
+    auto *claudeMenu = m_trayMenu->addMenu(QStringLiteral("Switch Claude Code account"));
+    connect(m_trayMenu, &QMenu::aboutToShow, this, [this, codexMenu, geminiMenu, claudeMenu]() {
         const auto snapshots = m_store->load_snapshots();
         const auto liveSessions = m_poller->liveSessions();
-        rebuildAccountMenu(codexMenu, true, snapshots, liveSessions);
-        rebuildAccountMenu(geminiMenu, false, snapshots, liveSessions);
+        rebuildAccountMenu(codexMenu, QStringLiteral("codex"), snapshots, liveSessions);
+        rebuildAccountMenu(geminiMenu, QStringLiteral("gemini"), snapshots, liveSessions);
+        rebuildAccountMenu(claudeMenu, QStringLiteral("claude"), snapshots, liveSessions);
     });
 
-    m_trayMenu->addAction(QStringLiteral("Manage Claude Code accounts…"), this, [this]() {
-        setCollapsed(false);
-        setProviderFilter(QStringLiteral("claude"));
-        showWidget();
-    });
     m_trayMenu->addSeparator();
 
     m_trayMenu->addAction(QStringLiteral("Open Gemini CLI terminal"), this, &TrayMonitorWindow::launchBestCli);
@@ -738,31 +755,39 @@ void TrayMonitorWindow::reloadQuotas()
 
     int geminiCount = 0;
     int codexCount = 0;
+    int claudeCount = 0;
     const bool showClaude = m_providerFilter == QStringLiteral("claude");
     std::vector<ProfileSnapshot> visibleSnapshots;
     visibleSnapshots.reserve(snapshots.size());
     for (const auto &snap : snapshots) {
         if (snap.isCodex()) {
             codexCount++;
+        } else if (snap.isClaude()) {
+            claudeCount++;
         } else {
             geminiCount++;
         }
-        if (showClaude || (m_providerFilter == QStringLiteral("gemini") && snap.isCodex())) {
+        if (m_providerFilter == QStringLiteral("gemini") && !snap.isGemini()) {
             continue;
         }
         if (m_providerFilter == QStringLiteral("codex") && !snap.isCodex()) {
+            continue;
+        }
+        if (showClaude && !snap.isClaude()) {
             continue;
         }
         visibleSnapshots.push_back(snap);
     }
 
     m_filterBarWidget->setVisible(!m_isCollapsed);
-    m_claudeAccounts->setVisible(!m_isCollapsed && showClaude);
-    m_scrollArea->setVisible(!m_isCollapsed && !showClaude);
-    m_statusPillLabel->setVisible(!showClaude);
-    m_signInBtn->setVisible(!showClaude);
-    m_refreshBtn->setVisible(!showClaude);
-    updateProviderFilterStyles(static_cast<int>(snapshots.size()), geminiCount, codexCount);
+    if (m_claudeAccounts) {
+        m_claudeAccounts->setVisible(false);
+    }
+    m_scrollArea->setVisible(!m_isCollapsed);
+    m_statusPillLabel->setVisible(true);
+    m_signInBtn->setVisible(true);
+    m_refreshBtn->setVisible(true);
+    updateProviderFilterStyles(static_cast<int>(snapshots.size()), geminiCount, codexCount, claudeCount);
 
     if (!m_pendingSwitchEmail.isEmpty()) {
         const auto pendingIt = liveSessions.constFind(m_pendingSwitchEmail.trimmed().toLower());
@@ -805,12 +830,16 @@ void TrayMonitorWindow::reloadQuotas()
     }
 
     if (m_switchBestBtn) {
-        const bool showBest = !showClaude && (m_providerFilter == QStringLiteral("codex") ? codexCount >= 2 : geminiCount >= 2);
+        const bool showBest = (m_providerFilter == QStringLiteral("codex"))
+            ? (codexCount >= 2)
+            : (showClaude ? (claudeCount >= 2) : (geminiCount >= 2));
         m_switchBestBtn->setVisible(showBest);
         m_switchBestBtn->setToolTip(
             (m_providerFilter == QStringLiteral("codex"))
                 ? QStringLiteral("Switch to the ChatGPT / Codex account with the most quota")
-                : QStringLiteral("Switch to the Gemini account with the most quota")
+                : (showClaude
+                    ? QStringLiteral("Open the Claude Code account with the most quota")
+                    : QStringLiteral("Switch to the Gemini account with the most quota"))
         );
     }
 
@@ -819,7 +848,8 @@ void TrayMonitorWindow::reloadQuotas()
 
     if (visibleSnapshots.empty()) {
         const QString provider = m_providerFilter == QStringLiteral("codex") ? QStringLiteral("Codex") :
-            m_providerFilter == QStringLiteral("gemini") ? QStringLiteral("Gemini") : QString();
+            m_providerFilter == QStringLiteral("gemini") ? QStringLiteral("Gemini") :
+            showClaude ? QStringLiteral("Claude Code") : QString();
         m_emptyStateText->setText(provider.isEmpty()
             ? QStringLiteral("Use Add account to get started.")
             : QStringLiteral("No %1 accounts yet. Use Add account to get started.").arg(provider));
@@ -832,6 +862,7 @@ void TrayMonitorWindow::reloadQuotas()
         m_cardWidgets.clear();
     } else {
         const auto activeCodex = codexCount > 0 ? CodexUsageClient::readActiveAuth() : CodexAuthSnapshot{};
+        const QString selectedClaudeKey = claudeCount > 0 ? ClaudeUsageClient::selectedProfileKey(*m_store) : QString();
         m_emptyStateWidget->hide();
         while (m_cardWidgets.size() < visibleSnapshots.size()) {
             auto *card = new ProfileCardWidget(m_cardsContainer);
@@ -857,7 +888,9 @@ void TrayMonitorWindow::reloadQuotas()
             const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
             const bool isLive = snap.isCodex()
                 ? activeCodex.valid && snap.accountEmail == CodexParser::profileKey(activeCodex)
-                : liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active");
+                : (snap.isClaude()
+                    ? (!selectedClaudeKey.isEmpty() && snap.accountEmail.compare(selectedClaudeKey, Qt::CaseInsensitive) == 0)
+                    : (liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active")));
             const QString liveSurface = (liveIt != liveSessions.constEnd()) ? liveIt->surface : QString();
             const QStringList liveSurfaces = (liveIt != liveSessions.constEnd()) ? liveIt->surfaces : QStringList{};
             m_cardWidgets[i]->updateSnapshot(snap, nextReset, isLive, liveSurface, preferredSurfaceStr, liveSurfaces);
@@ -869,7 +902,9 @@ void TrayMonitorWindow::reloadQuotas()
                     : snap.label.trimmed();
                 QStringList shortSurfNames;
                 for (const QString &surfStr : liveSurfaces) {
-                    if (snap.isCodex() || surfStr.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
+                    if (snap.isClaude() || surfStr.startsWith(QStringLiteral("claude_"), Qt::CaseInsensitive)) {
+                        shortSurfNames.append(QStringLiteral("Claude"));
+                    } else if (snap.isCodex() || surfStr.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
                         shortSurfNames.append(IdeLauncher::codexSurfaceShortName(
                             IdeLauncher::codexSurfaceFromSetting(surfStr, CodexSurface::DesktopApp)
                         ));
@@ -879,7 +914,9 @@ void TrayMonitorWindow::reloadQuotas()
                     }
                 }
                 if (shortSurfNames.isEmpty() && !liveSurface.isEmpty()) {
-                    if (snap.isCodex() || liveSurface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
+                    if (snap.isClaude() || liveSurface.startsWith(QStringLiteral("claude_"), Qt::CaseInsensitive)) {
+                        shortSurfNames.append(QStringLiteral("Claude"));
+                    } else if (snap.isCodex() || liveSurface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
                         shortSurfNames.append(IdeLauncher::codexSurfaceShortName(
                             IdeLauncher::codexSurfaceFromSetting(liveSurface, CodexSurface::DesktopApp)
                         ));
@@ -919,8 +956,9 @@ void TrayMonitorWindow::reloadQuotas()
             worstGeminiFraction = snap.lowestRemainingFraction;
         }
 
-        const bool syncBlocked = snap.needsCodexSignIn() || (!snap.agHasData &&
-            (snap.syncState == QStringLiteral("sign_in_required") || snap.syncState == QStringLiteral("sync_error")));
+        const bool syncBlocked = snap.needsCodexSignIn() ||
+            snap.syncState == QStringLiteral("sign_in_required") ||
+            (!snap.agHasData && snap.syncState == QStringLiteral("sync_error"));
         const bool isAvailable = (!snap.agHasData || worstGeminiFraction > 0.0) && !syncBlocked;
         if (isAvailable) {
             readyCount++;
@@ -941,8 +979,9 @@ void TrayMonitorWindow::reloadQuotas()
         if (!snap.geminiFiveHour.hasData && !snap.geminiWeekly.hasData && snap.agHasData) {
             worstVisibleFraction = snap.lowestRemainingFraction;
         }
-        const bool syncBlocked = snap.needsCodexSignIn() || (!snap.agHasData &&
-            (snap.syncState == QStringLiteral("sign_in_required") || snap.syncState == QStringLiteral("sync_error")));
+        const bool syncBlocked = snap.needsCodexSignIn() ||
+            snap.syncState == QStringLiteral("sign_in_required") ||
+            (!snap.agHasData && snap.syncState == QStringLiteral("sync_error"));
         if ((!snap.agHasData || worstVisibleFraction > 0.0) && !syncBlocked) {
             visibleReadyCount++;
         }
@@ -1154,6 +1193,12 @@ QPoint TrayMonitorWindow::applyStickyEdgesToPosition(const QPoint &basePos, cons
 
 void TrayMonitorWindow::position_near_tray()
 {
+    if (m_positioning) {
+        return;
+    }
+    m_positioning = true;
+    const auto resetPositioning = qScopeGuard([this] { m_positioning = false; });
+
     QScreen *screen = QGuiApplication::primaryScreen();
     if (!screen) {
         return;
@@ -1172,7 +1217,10 @@ void TrayMonitorWindow::position_near_tray()
         desiredHeight += m_cardsContainer->sizeHint().height() - m_scrollArea->sizeHint().height() + 8;
     }
 
-    resize(width(), qBound(36, desiredHeight, std::max(36, std::min(avail.height() - 24, 600))));
+    const int targetHeight = qBound(36, desiredHeight, std::max(36, std::min(avail.height() - 24, 600)));
+    if (targetHeight != height()) {
+        resize(width(), targetHeight);
+    }
 
     if (m_hasCustomPosition) {
         QScreen *targetScreen = QGuiApplication::screenAt(m_customPosition + QPoint(width() / 2, height() / 2));
@@ -1317,10 +1365,10 @@ void TrayMonitorWindow::setCollapsed(bool collapsed)
         m_filterBarWidget->setVisible(!m_isCollapsed);
     }
     if (m_scrollArea) {
-        m_scrollArea->setVisible(!m_isCollapsed && m_providerFilter != QStringLiteral("claude"));
+        m_scrollArea->setVisible(!m_isCollapsed);
     }
     if (m_claudeAccounts) {
-        m_claudeAccounts->setVisible(!m_isCollapsed && m_providerFilter == QStringLiteral("claude"));
+        m_claudeAccounts->setVisible(false);
     }
     if (m_isCollapsed && m_activityBanner) {
         m_activityBanner->hide();
@@ -1687,7 +1735,7 @@ void TrayMonitorWindow::showActivityBanner(const QString &text, const QString &k
     }
 }
 
-void TrayMonitorWindow::updateProviderFilterStyles(int allCount, int geminiCount, int codexCount)
+void TrayMonitorWindow::updateProviderFilterStyles(int allCount, int geminiCount, int codexCount, int claudeCount)
 {
     if (!m_filterAllBtn || !m_filterGeminiBtn || !m_filterCodexBtn) {
         return;
@@ -1701,6 +1749,9 @@ void TrayMonitorWindow::updateProviderFilterStyles(int allCount, int geminiCount
     }
     if (codexCount >= 0) {
         m_filterCodexBtn->setText(QStringLiteral("Codex (%1)").arg(codexCount));
+    }
+    if (claudeCount >= 0 && m_filterClaudeBtn) {
+        m_filterClaudeBtn->setText(QStringLiteral("Claude (%1)").arg(claudeCount));
     }
 
     const ThemePalette &palette = WidgetThemes::paletteForId(m_themeId);
@@ -1781,7 +1832,7 @@ void TrayMonitorWindow::showSignInMenu()
         "QMenu::item:selected { background-color: #2D3043; }"
     ));
 
-    if (m_providerFilter != QStringLiteral("codex")) {
+    if (m_providerFilter == QStringLiteral("all") || m_providerFilter == QStringLiteral("gemini")) {
         auto *geminiAct = menu.addAction(QStringLiteral("Gemini · Sign in"));
         connect(geminiAct, &QAction::triggered, this, &TrayMonitorWindow::startSignInNewAccount);
 #ifdef Q_OS_WIN
@@ -1789,7 +1840,7 @@ void TrayMonitorWindow::showSignInMenu()
                        &TrayMonitorWindow::saveAntigravitySignIn)->setEnabled(!m_antigravity.busy());
 #endif
     }
-    if (m_providerFilter != QStringLiteral("gemini")) {
+    if (m_providerFilter == QStringLiteral("all") || m_providerFilter == QStringLiteral("codex")) {
         auto *codexAct = menu.addAction(QStringLiteral("Codex · Sign in with ChatGPT"));
         connect(codexAct, &QAction::triggered, this, [this]() {
             startSignInCodexAccount();
@@ -1807,10 +1858,20 @@ void TrayMonitorWindow::showSignInMenu()
             }
         });
     }
-    if (m_providerFilter == QStringLiteral("all")) {
-        auto *claudeAct = menu.addAction(QStringLiteral("Claude Code · Add account"));
-        connect(claudeAct, &QAction::triggered, this, [this]() {
-            setProviderFilter(QStringLiteral("claude"));
+    if (m_providerFilter == QStringLiteral("all") || m_providerFilter == QStringLiteral("claude")) {
+        auto *claudeAddAct = menu.addAction(QStringLiteral("Claude Code · Sign in to another account…"));
+        connect(claudeAddAct, &QAction::triggered, this, [this]() {
+            if (m_claudeAccounts) {
+                m_claudeAccounts->reloadAccounts();
+                m_claudeAccounts->addAccount();
+            }
+        });
+        auto *claudeCurrentAct = menu.addAction(QStringLiteral("Claude Code · Use current sign-in"));
+        connect(claudeCurrentAct, &QAction::triggered, this, [this]() {
+            if (m_claudeAccounts) {
+                m_claudeAccounts->reloadAccounts();
+                m_claudeAccounts->useCurrentLogin();
+            }
         });
     }
 
@@ -1983,44 +2044,58 @@ void TrayMonitorWindow::startSignInNewAccount()
     });
 }
 
-void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, bool codex,
+void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, const QString &provider,
                                            const std::vector<ProfileSnapshot> &snapshots,
                                            const QHash<QString, LiveAccountSession> &liveSessions)
 {
     menu->clear();
 
-    const auto accountCount = std::count_if(snapshots.cbegin(), snapshots.cend(), [codex](const ProfileSnapshot &snap) {
-        return snap.isCodex() == codex;
-    });
+    const bool isCodex = provider == QStringLiteral("codex");
+    const bool isClaude = provider == QStringLiteral("claude");
+    auto matchesProvider = [&](const ProfileSnapshot &snap) {
+        if (isCodex) {
+            return snap.isCodex();
+        }
+        if (isClaude) {
+            return snap.isClaude();
+        }
+        return snap.isGemini();
+    };
+
+    const auto accountCount = std::count_if(snapshots.cbegin(), snapshots.cend(), matchesProvider);
     if (accountCount == 0) {
         menu->addAction(QStringLiteral("No accounts added"))->setEnabled(false);
         return;
     }
     if (accountCount >= 2) {
-        menu->addAction(QStringLiteral("Use best available account"), this, [this, codex]() {
-            switchToBestProfileForProvider(codex);
+        menu->addAction(QStringLiteral("Use best available account"), this, [this, provider]() {
+            switchToBestProfileForProvider(provider);
         });
         menu->addSeparator();
     }
 
+    const QString selectedClaudeKey = isClaude && m_store
+        ? ClaudeUsageClient::selectedProfileKey(*m_store)
+        : QString();
+
     for (const auto &snap : snapshots) {
-        if (snap.isCodex() != codex) {
+        if (!matchesProvider(snap)) {
             continue;
         }
 
         QString itemText = snap.label.trimmed().isEmpty() ? snap.visibleEmail() : snap.label.trimmed();
-        if (codex && snap.accountStructure == QStringLiteral("workspace") && !snap.displayEmail.isEmpty()) {
+        if (isCodex && snap.accountStructure == QStringLiteral("workspace") && !snap.displayEmail.isEmpty()) {
             itemText += QStringLiteral(" (%1)").arg(snap.displayEmail);
         }
         itemText.replace(u'&', QStringLiteral("&&"));
         const auto liveIt = liveSessions.constFind(snap.accountEmail.toLower());
-        if (liveIt != liveSessions.constEnd()) {
+        if (!isClaude && liveIt != liveSessions.constEnd()) {
             QStringList surfaces = liveIt->surfaces;
             if (surfaces.isEmpty() && !liveIt->surface.isEmpty()) {
                 surfaces.append(liveIt->surface);
             }
             for (QString &surface : surfaces) {
-                if (codex || surface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
+                if (isCodex || surface.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
                     surface = IdeLauncher::codexSurfaceShortName(
                         IdeLauncher::codexSurfaceFromSetting(surface, CodexSurface::DesktopApp));
                 } else {
@@ -2050,7 +2125,10 @@ void TrayMonitorWindow::rebuildAccountMenu(QMenu *menu, bool codex,
             switchToProfile(email);
         });
         action->setCheckable(true);
-        action->setChecked(liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active"));
+        const bool isChecked = isClaude
+            ? (!selectedClaudeKey.isEmpty() && snap.accountEmail.compare(selectedClaudeKey, Qt::CaseInsensitive) == 0)
+            : (liveIt != liveSessions.constEnd() || snap.syncState == QStringLiteral("active"));
+        action->setChecked(isChecked);
     }
 }
 
@@ -2167,6 +2245,43 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
         showActivityBanner(QStringLiteral("This account is no longer available."), QStringLiteral("warning"), 5000);
         return;
     }
+    if (targetSnap->isClaude()) {
+        if (surfaceStr.trimmed().compare(QStringLiteral("claude_add"), Qt::CaseInsensitive) == 0) {
+            if (m_claudeAccounts) {
+                m_claudeAccounts->reloadAccounts();
+                m_claudeAccounts->addAccount();
+            }
+            return;
+        }
+        const bool signIn = surfaceStr.trimmed().compare(QStringLiteral("claude_signin"), Qt::CaseInsensitive) == 0 ||
+                            targetSnap->syncState == QStringLiteral("sign_in_required");
+        const QString claudeExe = IdeLauncher::findClaudeCliExecutable();
+        if (claudeExe.isEmpty()) {
+            showActivityBanner(QStringLiteral("Install Claude Code to open this account."), QStringLiteral("error"), 6000);
+            return;
+        }
+        const QStringList args = signIn
+            ? QStringList{QStringLiteral("auth"), QStringLiteral("login")}
+            : QStringList{};
+        if (targetSnap->agUserDir.isEmpty() ||
+            !IdeLauncher::launchAgentTerminal(claudeExe, args, QStringLiteral("CLAUDE_CONFIG_DIR"), targetSnap->agUserDir)) {
+            showActivityBanner(QStringLiteral("Could not open Claude Code. Check that Claude Code and a terminal are installed."),
+                               QStringLiteral("error"), 6000);
+            return;
+        }
+        if (signIn) {
+            showActivityBanner(QStringLiteral("Finish signing in to Claude Code for %1 in the terminal, then click Refresh.")
+                                   .arg(displayLabel), QStringLiteral("info"), 12000);
+        } else {
+            ClaudeUsageClient::setSelectedAccount(*m_store, targetSnap->accountEmail);
+            if (m_settingsDialog && m_settingsDialog->isVisible()) {
+                m_settingsDialog->syncAccountRows();
+            }
+            reloadQuotas();
+            showActivityBanner(QStringLiteral("Opened Claude Code for %1.").arg(displayLabel), QStringLiteral("success"), 4500);
+        }
+        return;
+    }
     if (targetSnap->isCodex()) {
         if (m_codexSwitchThread) {
             showActivityBanner(QStringLiteral("A Codex account switch is in progress."), QStringLiteral("info"), 5000);
@@ -2271,13 +2386,36 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
 
     m_pendingSwitchEmail.clear();
 #ifdef Q_OS_WIN
-    if (manual && targetSnap->hasAntigravitySignIn() &&
-        (targetSurface == AntigravitySurface::App ||
-         (targetSurface == AntigravitySurface::Ide &&
-          IdeLauncher::antigravityIdeSharesSignIn(IdeLauncher::findAntigravityIdeExecutable())))) {
-        showActivityBanner(QStringLiteral("Switching Antigravity to %1…").arg(displayLabel), QStringLiteral("info"), 15000);
-        m_antigravity.switchAccount(accountEmail, targetSurface);
-        return;
+    if (manual && targetSnap->hasAntigravitySignIn()) {
+        AntigravitySurface switchSurface = targetSurface;
+        const bool ideShares = IdeLauncher::antigravityIdeSharesSignIn(IdeLauncher::findAntigravityIdeExecutable());
+        if (switchSurface == AntigravitySurface::Ide && !ideShares && !IdeLauncher::findAntigravityAppExecutable().isEmpty()) {
+            switchSurface = AntigravitySurface::App;
+            m_preferredSurface = switchSurface;
+            if (m_store) {
+                m_store->set_setting(QStringLiteral("preferred_surface"), IdeLauncher::surfaceToSetting(switchSurface));
+            }
+        }
+        if (switchSurface == AntigravitySurface::App ||
+            (switchSurface == AntigravitySurface::Ide && ideShares)) {
+            QString liveDesktopEmail;
+            bool ambiguousDesktop = false;
+            if (m_poller) {
+                for (const auto &sess : m_poller->liveSessions()) {
+                    if (sess.surfaceHostPids.value(QStringLiteral("app")) > 0 ||
+                        sess.surfaceHostPids.value(QStringLiteral("ide")) > 0) {
+                        if (liveDesktopEmail.isEmpty()) {
+                            liveDesktopEmail = sess.accountEmail;
+                        } else if (liveDesktopEmail.compare(sess.accountEmail, Qt::CaseInsensitive) != 0) {
+                            ambiguousDesktop = true;
+                        }
+                    }
+                }
+            }
+            showActivityBanner(QStringLiteral("Switching Antigravity to %1…").arg(displayLabel), QStringLiteral("info"), 15000);
+            m_antigravity.switchAccount(accountEmail, switchSurface, ambiguousDesktop ? QString() : liveDesktopEmail);
+            return;
+        }
     }
 #endif
 
@@ -2332,10 +2470,13 @@ void TrayMonitorWindow::switchProfile(const QString &accountEmail, const QString
 
 void TrayMonitorWindow::switchToBestProfile()
 {
-    switchToBestProfileForProvider(m_providerFilter == QStringLiteral("codex"));
+    const QString provider = (m_providerFilter == QStringLiteral("codex") || m_providerFilter == QStringLiteral("claude"))
+        ? m_providerFilter
+        : QStringLiteral("gemini");
+    switchToBestProfileForProvider(provider);
 }
 
-void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
+void TrayMonitorWindow::switchToBestProfileForProvider(const QString &provider)
 {
     if (!m_store) {
         return;
@@ -2343,21 +2484,28 @@ void TrayMonitorWindow::switchToBestProfileForProvider(bool codex)
 
     const auto snapshots = m_store->load_snapshots();
     const auto liveSessions = m_poller ? m_poller->liveSessions() : QHash<QString, LiveAccountSession>{};
-    const QString targetProvider = codex ? QStringLiteral("codex") : QStringLiteral("gemini");
+    const bool isCodex = provider == QStringLiteral("codex");
+    const bool isClaude = provider == QStringLiteral("claude");
 
     QString currentLiveEmail;
-    for (const auto &snap : snapshots) {
-        if (snap.isCodex() == codex &&
-            (liveSessions.contains(snap.accountEmail.toLower()) || snap.syncState == QStringLiteral("active"))) {
-            currentLiveEmail = snap.accountEmail;
-            break;
+    if (isClaude) {
+        currentLiveEmail = ClaudeUsageClient::selectedProfileKey(*m_store);
+    } else {
+        for (const auto &snap : snapshots) {
+            if ((isCodex ? snap.isCodex() : snap.isGemini()) &&
+                (liveSessions.contains(snap.accountEmail.toLower()) || snap.syncState == QStringLiteral("active"))) {
+                currentLiveEmail = snap.accountEmail;
+                break;
+            }
         }
     }
 
-    const auto best = IdeLauncher::selectBestIdeProfile(snapshots, currentLiveEmail, targetProvider);
+    const auto best = IdeLauncher::selectBestIdeProfile(snapshots, currentLiveEmail, provider);
     if (!best.has_value()) {
-        showActivityBanner(codex ? QStringLiteral("No signed-in Codex account has quota available.")
-                                 : QStringLiteral("All profiles are currently on cooldown."), QStringLiteral("warning"), 4000);
+        showActivityBanner(isCodex ? QStringLiteral("No signed-in Codex account has quota available.")
+                                   : (isClaude ? QStringLiteral("No signed-in Claude Code account has quota available.")
+                                               : QStringLiteral("All profiles are currently on cooldown.")),
+                           QStringLiteral("warning"), 4000);
         return;
     }
 
@@ -2436,6 +2584,7 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
 
     QString removedLabel = accountEmail.trimmed();
     bool isCodex = accountEmail.trimmed().startsWith(QStringLiteral("codex:"), Qt::CaseInsensitive);
+    bool isClaude = accountEmail.trimmed().startsWith(QStringLiteral("claude:"), Qt::CaseInsensitive);
     QString aid;
 
     const auto existing = m_store->get_profile(accountEmail);
@@ -2444,18 +2593,24 @@ void TrayMonitorWindow::removeProfile(const QString &accountEmail)
             removedLabel = existing->label.trimmed();
         }
         isCodex = isCodex || (existing->provider.trimmed().compare(QStringLiteral("codex"), Qt::CaseInsensitive) == 0);
+        isClaude = isClaude || (existing->provider.trimmed().compare(QStringLiteral("claude"), Qt::CaseInsensitive) == 0);
         aid = existing->providerAccountId;
     }
 
     const bool removed = isCodex
         ? m_store->dismiss_codex_account(accountEmail, aid) && m_store->delete_profile(accountEmail)
-        : !m_antigravity.busy() && AntigravitySwitcher::removeProfile(*m_store, accountEmail);
+        : (isClaude
+            ? ClaudeUsageClient::removeAccount(*m_store, accountEmail)
+            : (!m_antigravity.busy() && AntigravitySwitcher::removeProfile(*m_store, accountEmail)));
     if (!removed) {
         showActivityBanner(QStringLiteral("Could not remove this account."), QStringLiteral("error"), 5000);
         return;
     }
     if (isCodex) {
         CodexUsageClient::removeCachedProfileDir(accountEmail);
+    }
+    if (isClaude && m_claudeAccounts) {
+        m_claudeAccounts->reloadAccounts();
     }
     if (m_settingsDialog && m_settingsDialog->isVisible()) {
         m_settingsDialog->syncAccountRows();
@@ -2485,7 +2640,7 @@ void TrayMonitorWindow::openSettings()
                 }
                 QString preferredSurface;
                 m_store->get_setting(QStringLiteral("preferred_surface"), preferredSurface);
-                m_preferredSurface = IdeLauncher::surfaceFromSetting(preferredSurface, IdeLauncher::defaultPreferredSurface());
+                m_preferredSurface = resolveInstalledSurface(preferredSurface);
                 QString themeVal;
                 if (m_store->get_setting(QStringLiteral("widget_theme"), themeVal)) {
                     setThemeId(themeVal);
@@ -2528,7 +2683,15 @@ void TrayMonitorWindow::openSettings()
         });
         connect(m_settingsDialog, &ProfileSettingsDialog::accountsDiscovered, this, &TrayMonitorWindow::reloadQuotas);
         auto *settingsClaude = m_settingsDialog->claudeAccounts();
-        connect(settingsClaude, &ClaudeAccountsWidget::accountsChanged, m_claudeAccounts, &ClaudeAccountsWidget::reloadAccounts);
+        connect(settingsClaude, &ClaudeAccountsWidget::accountsChanged, this, [this]() {
+            if (m_claudeAccounts) {
+                m_claudeAccounts->reloadAccounts();
+            }
+            if (m_poller) {
+                m_poller->poll_now();
+            }
+            reloadQuotas();
+        });
         connect(m_claudeAccounts, &ClaudeAccountsWidget::accountsChanged, settingsClaude, &ClaudeAccountsWidget::reloadAccounts);
         connect(m_settingsDialog, &ProfileSettingsDialog::dashboardPositionRequested, this, &TrayMonitorWindow::snapToCorner);
         connect(m_settingsDialog, &ProfileSettingsDialog::resetDashboardPositionRequested, this, &TrayMonitorWindow::resetFloatingPosition);
