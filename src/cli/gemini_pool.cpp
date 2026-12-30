@@ -72,6 +72,15 @@ int main(int argc, char *argv[])
 
     const auto arguments = app.arguments();
     const auto command = arguments.value(1);
+    if (command == QStringLiteral("--version") || command == QStringLiteral("-v")) {
+        QTextStream(stdout) << "gemini-pool " << UNIVERSAL_AGENT_VERSION << "\n";
+        return 0;
+    }
+    if (command == QStringLiteral("--help") || command == QStringLiteral("-h")) {
+        QTextStream(stdout)
+            << "Usage: gemini-pool [--status|-s] [--switch [email|label|best] [--app|--ide|--vscode]] [--version|-v] [-- <gemini-args...>]\n";
+        return 0;
+    }
     const bool isStatusRequest = command == QStringLiteral("--status") || command == QStringLiteral("-s");
 
     auto store = std::make_shared<QuotaStore>();
@@ -118,7 +127,10 @@ int main(int argc, char *argv[])
         } else {
             QString savedSurface;
             if (store->get_setting(QStringLiteral("preferred_surface"), savedSurface)) {
-                surface = IdeLauncher::surfaceFromSetting(savedSurface, surface);
+                const AntigravitySurface parsed = IdeLauncher::surfaceFromSetting(savedSurface, surface);
+                if (!IdeLauncher::findExecutableForSurface(parsed).isEmpty()) {
+                    surface = parsed;
+                }
             }
         }
 

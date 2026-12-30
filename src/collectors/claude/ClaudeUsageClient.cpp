@@ -14,6 +14,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QTimer>
@@ -151,7 +152,32 @@ ClaudeRateLimitWindow parseClaudeWindow(const QJsonValue &val)
     return win;
 }
 
+QByteArray stripUtf8Bom(const QByteArray &raw)
+{
+    return raw.startsWith("\xEF\xBB\xBF") ? raw.mid(3) : raw;
+}
+
 #ifdef Q_OS_MACOS
+QString findMacKeychainAccount(const QString &service)
+{
+    if (service.isEmpty()) {
+        return qEnvironmentVariable("USER", QStringLiteral("claude"));
+    }
+    QProcess proc;
+    proc.start(QStringLiteral("/usr/bin/security"),
+               {QStringLiteral("find-generic-password"), QStringLiteral("-s"), service});
+    if (proc.waitForFinished(3000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
+        const QString combined = QString::fromUtf8(proc.readAllStandardOutput()) + QLatin1Char('\n')
+                               + QString::fromUtf8(proc.readAllStandardError());
+        static const QRegularExpression acctRe(QStringLiteral("\"acct\"<blob>=\"([^\"]*)\""));
+        const auto m = acctRe.match(combined);
+        if (m.hasMatch() && !m.captured(1).isEmpty()) {
+            return m.captured(1);
+        }
+    }
+    return qEnvironmentVariable("USER", QStringLiteral("claude"));
+}
+
 QByteArray readMacKeychainSecret(const QString &service)
 {
     if (service.isEmpty()) {
@@ -163,7 +189,19 @@ QByteArray readMacKeychainSecret(const QString &service)
     if (!proc.waitForFinished(3000) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
         return {};
     }
-    return proc.readAllStandardOutput().trimmed();
+    QByteArray out = proc.readAllStandardOutput();
+    if (out.endsWith('\n')) {
+        out.chop(1);
+    }
+    // macOS security(1) emits hex when a stored secret contains newlines or non-ASCII bytes.
+    const QByteArray trimmed = out.trimmed();
+    if (!trimmed.startsWith('{') && trimmed.size() >= 4 && (trimmed.size() % 2) == 0) {
+        const QByteArray decoded = QByteArray::fromHex(trimmed);
+        if (decoded.trimmed().startsWith('{')) {
+            return decoded;
+        }
+    }
+    return out;
 }
 
 bool writeMacKeychainSecret(const QString &service, const QByteArray &payload)
@@ -171,13 +209,40 @@ bool writeMacKeychainSecret(const QString &service, const QByteArray &payload)
     if (service.isEmpty() || payload.isEmpty()) {
         return false;
     }
-    const QString account = qEnvironmentVariable("USER", QStringLiteral("claude"));
+    auto hasControlChars = [](const QByteArray &bytes) {
+        for (const char ch : bytes) {
+            if (ch == '\n' || ch == '\r' || ch == '\0') {
+                return true;
+            }
+        }
+        return false;
+    };
+    const QString account = findMacKeychainAccount(service);
+    // Reject control characters before passing to `security -i` via stdin so tokens
+    // never appear in process argv (`ps`) and cannot break interactive command framing.
+    if (hasControlChars(service.toUtf8()) || hasControlChars(account.toUtf8()) || hasControlChars(payload)) {
+        return false;
+    }
+    auto escapeForSecurity = [](const QString &raw) {
+        QString s = raw;
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        s.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        return s;
+    };
+    const QString commandLine = QStringLiteral("add-generic-password -U -s \"%1\" -a \"%2\" -w \"%3\"\n")
+        .arg(escapeForSecurity(service), escapeForSecurity(account), escapeForSecurity(QString::fromUtf8(payload)));
+
     QProcess proc;
-    proc.start(QStringLiteral("/usr/bin/security"),
-               {QStringLiteral("add-generic-password"), QStringLiteral("-U"),
-                QStringLiteral("-s"), service,
-                QStringLiteral("-a"), account,
-                QStringLiteral("-w"), QString::fromUtf8(payload)});
+    proc.start(QStringLiteral("/usr/bin/security"), {QStringLiteral("-i")});
+    if (!proc.waitForStarted(3000)) {
+        return false;
+    }
+    const QByteArray cmdBytes = commandLine.toUtf8();
+    if (proc.write(cmdBytes) != cmdBytes.size()) {
+        proc.kill();
+        return false;
+    }
+    proc.closeWriteChannel();
     return proc.waitForFinished(3000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 #endif
@@ -243,7 +308,7 @@ ClaudeAuthSnapshot ClaudeParser::parseCredentialsJson(const QByteArray &jsonByte
     auth.configDir = configDir;
     auth.credentialsFilePath = credentialsPath;
 
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    const QJsonDocument doc = QJsonDocument::fromJson(stripUtf8Bom(jsonBytes));
     if (!doc.isObject()) {
         return auth;
     }
@@ -287,7 +352,7 @@ ClaudeAuthSnapshot ClaudeParser::parseCredentialsJson(const QByteArray &jsonByte
 
 void ClaudeParser::mergeAccountMetadataJson(const QByteArray &claudeJsonBytes, ClaudeAuthSnapshot &auth)
 {
-    const QJsonDocument doc = QJsonDocument::fromJson(claudeJsonBytes);
+    const QJsonDocument doc = QJsonDocument::fromJson(stripUtf8Bom(claudeJsonBytes));
     if (!doc.isObject()) {
         return;
     }
@@ -329,7 +394,7 @@ ClaudeUsageReport ClaudeParser::parseUsageJson(const QByteArray &jsonBytes, int6
     ClaudeUsageReport report;
     report.observedEpoch = nowEpoch > 0 ? nowEpoch : QDateTime::currentSecsSinceEpoch();
 
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    const QJsonDocument doc = QJsonDocument::fromJson(stripUtf8Bom(jsonBytes));
     if (!doc.isObject()) {
         return report;
     }
@@ -365,7 +430,7 @@ QByteArray ClaudeParser::updateCredentialsJson(const QByteArray &originalBytes,
     if (newAccessToken.trimmed().isEmpty()) {
         return {};
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(originalBytes);
+    const QJsonDocument doc = QJsonDocument::fromJson(stripUtf8Bom(originalBytes));
     QJsonObject root = doc.isObject() ? doc.object() : QJsonObject{};
 
     auto applyFields = [&](QJsonObject &obj) {
@@ -870,10 +935,40 @@ void ClaudeUsageClient::syncProfilesAndUsage(QuotaStore &store,
         return;
     }
 
+    bool hasUnpolledClaude = false;
+    for (const auto &entry : entries) {
+        const QString keyLower = ClaudeParser::buildProfileKey(entry.id).toLower();
+        if (inOutRetryAfterByKey.value(keyLower, 0) > nowEpoch) {
+            continue;
+        }
+        const auto snapIt = snapshotByKeyLower.constFind(keyLower);
+        if (snapIt == snapshotByKeyLower.constEnd() ||
+            (snapIt->lastSyncedEpoch == 0 && !snapIt->agHasData &&
+             snapIt->syncState != QStringLiteral("sign_in_required"))) {
+            hasUnpolledClaude = true;
+            break;
+        }
+    }
+
     const int effectiveInterval = (std::max)(refreshIntervalSeconds, 60);
     const bool dueByInterval = (inOutLastNetworkPollEpoch == 0) ||
                                ((nowEpoch - inOutLastNetworkPollEpoch) >= effectiveInterval);
-    if (!forceNetworkPoll && !dueByInterval) {
+    if (!forceNetworkPoll && !dueByInterval && !hasUnpolledClaude) {
+        for (const auto &entry : entries) {
+            const QString profileKey = ClaudeParser::buildProfileKey(entry.id);
+            const auto snapIt = snapshotByKeyLower.constFind(profileKey.toLower());
+            if (snapIt == snapshotByKeyLower.constEnd() || !snapIt->agHasData ||
+                snapIt->syncState == QStringLiteral("sign_in_required") ||
+                snapIt->syncState == QStringLiteral("sync_error")) {
+                continue;
+            }
+            const bool isSelected = !selectedId.isEmpty() && entry.id.compare(selectedId, Qt::CaseInsensitive) == 0;
+            const QString desiredState = isSelected ? QStringLiteral("active") : QStringLiteral("background");
+            if (snapIt->syncState != desiredState) {
+                store.set_profile_sync_status(profileKey, desiredState, snapIt->lastSyncedEpoch, QString());
+                outUpdated = true;
+            }
+        }
         return;
     }
     inOutLastNetworkPollEpoch = nowEpoch;

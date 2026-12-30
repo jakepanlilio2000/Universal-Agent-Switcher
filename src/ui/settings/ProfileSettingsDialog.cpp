@@ -992,7 +992,11 @@ void ProfileSettingsDialog::loadPreferences()
     }
     QString preferredSurface;
     m_store->get_setting(QStringLiteral("preferred_surface"), preferredSurface);
-    const auto surface = IdeLauncher::surfaceFromSetting(preferredSurface, IdeLauncher::defaultPreferredSurface());
+    const auto defaultSurface = IdeLauncher::defaultPreferredSurface();
+    const auto parsedSurface = IdeLauncher::surfaceFromSetting(preferredSurface, defaultSurface);
+    const auto surface = !IdeLauncher::findExecutableForSurface(parsedSurface).isEmpty()
+        ? parsedSurface
+        : defaultSurface;
     m_preferredSurfaceCombo->setCurrentIndex(m_preferredSurfaceCombo->findData(IdeLauncher::surfaceToSetting(surface)));
 
     QString value;

@@ -9,6 +9,7 @@
 #include <QTextStream>
 #include <QTimer>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace {
@@ -238,10 +239,10 @@ bool isGeminiPoolExhausted(const ProfileSnapshot &snap)
 QString formatWindowCell(const QuotaWindowSnapshot &fiveHour, const QuotaWindowSnapshot &weekly)
 {
     const QString fiveStr = fiveHour.hasData
-        ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(fiveHour.remainingFraction * 100.0), 0, 100))
+        ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(std::lround(fiveHour.remainingFraction * 100.0)), 0, 100))
         : QStringLiteral("--");
     const QString weekStr = weekly.hasData
-        ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(weekly.remainingFraction * 100.0), 0, 100))
+        ? QStringLiteral("%1%").arg(std::clamp(static_cast<int>(std::lround(weekly.remainingFraction * 100.0)), 0, 100))
         : QStringLiteral("--");
     return QStringLiteral("%1 / %2").arg(fiveStr, weekStr);
 }
@@ -328,7 +329,8 @@ QString ProfileSelector::formatStatusTable(const std::vector<ProfileSnapshot> &s
 
     for (const auto &snap : snapshots) {
         const QString planStr = displayTierName(snap);
-        const QString shortLbl = (snap.label.length() > 19) ? (snap.label.left(17) + QStringLiteral("..")) : snap.label;
+        const QString rawLbl = snap.label.trimmed().isEmpty() ? snap.visibleEmail() : snap.label.trimmed();
+        const QString shortLbl = (rawLbl.length() > 19) ? (rawLbl.left(17) + QStringLiteral("..")) : rawLbl;
         const QString shortMail = (snap.visibleEmail().length() > 27) ? (snap.visibleEmail().left(25) + QStringLiteral("..")) : snap.visibleEmail();
         if (snap.isCodex() || snap.isClaude()) {
             const QString quotaStr = formatWindowCell(snap.primaryFiveHour(), snap.primaryWeekly());

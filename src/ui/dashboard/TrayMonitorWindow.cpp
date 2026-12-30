@@ -2157,6 +2157,11 @@ void TrayMonitorWindow::focusLiveProfile(const QString &accountEmail, const QStr
         displayLabel = QStringLiteral("profile");
     }
 
+    if (targetSnap && targetSnap->isClaude()) {
+        switchToProfile(accountEmail, QStringLiteral("claude_open"));
+        return;
+    }
+
     const auto liveSession = m_poller ? m_poller->liveSessionForEmail(accountEmail) : std::nullopt;
     if ((targetSnap && targetSnap->isCodex()) || surfaceStr.startsWith(QStringLiteral("codex_"), Qt::CaseInsensitive)) {
         const QString effectiveSurfStr = !surfaceStr.trimmed().isEmpty()
