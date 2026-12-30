@@ -555,6 +555,9 @@ void TrayMonitorWindow::setupPopupWindow()
         }
         reloadQuotas();
     });
+    connect(m_claudeAccounts, &ClaudeAccountsWidget::statusMessage, this, [this](const QString &msg, bool warning) {
+        showActivityBanner(msg, warning ? QStringLiteral("warning") : QStringLiteral("success"), 6000);
+    });
 }
 
 void TrayMonitorWindow::setupTray()

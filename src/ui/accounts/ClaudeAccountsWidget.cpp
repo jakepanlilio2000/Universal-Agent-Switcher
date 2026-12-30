@@ -202,7 +202,9 @@ void ClaudeAccountsWidget::addAccount()
 {
     const QString executable = IdeLauncher::findClaudeCliExecutable();
     if (executable.isEmpty()) {
-        m_message->setText(QStringLiteral("Install Claude Code to add an account."));
+        const QString msg = QStringLiteral("Install Claude Code to add an account.");
+        m_message->setText(msg);
+        emit statusMessage(msg, true);
         return;
     }
     bool accepted = false;
@@ -214,7 +216,9 @@ void ClaudeAccountsWidget::addAccount()
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString dir = DefaultPaths::claudeProfileDirForAccount(id);
     if (!QDir().mkpath(dir)) {
-        m_message->setText(QStringLiteral("Could not create the Claude Code account folder."));
+        const QString msg = QStringLiteral("Could not create the Claude Code account folder.");
+        m_message->setText(msg);
+        emit statusMessage(msg, true);
         return;
     }
     auto accounts = m_accounts;
@@ -235,17 +239,26 @@ void ClaudeAccountsWidget::addAccount()
 void ClaudeAccountsWidget::useCurrentLogin()
 {
     const QString dir = DefaultPaths::defaultClaudeHome();
+    bool defaultIdTaken = false;
     for (const auto &value : m_accounts.value(QStringLiteral("profiles")).toArray()) {
-        if (QDir::fromNativeSeparators(value.toObject().value(QStringLiteral("dir")).toString())
+        const auto obj = value.toObject();
+        if (obj.value(QStringLiteral("id")).toString().compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0) {
+            defaultIdTaken = true;
+        }
+        if (QDir::fromNativeSeparators(obj.value(QStringLiteral("dir")).toString())
                 .compare(QDir::fromNativeSeparators(dir), Qt::CaseInsensitive) == 0) {
-            m_message->setText(QStringLiteral("Your current Claude Code account is already listed."));
+            const QString msg = QStringLiteral("Your current Claude Code account is already listed.");
+            m_message->setText(msg);
+            emit statusMessage(msg, false);
             return;
         }
     }
 
-    auto commitImported = [this, dir](const QString &email, const QString &detectedTier) {
+    auto commitImported = [this, dir, defaultIdTaken](const QString &email, const QString &detectedTier) {
         const QString label = email.isEmpty() ? QStringLiteral("Current Claude Code account") : email;
-        const QString id = QStringLiteral("default");
+        const QString id = defaultIdTaken
+            ? QUuid::createUuid().toString(QUuid::WithoutBraces)
+            : QStringLiteral("default");
         auto accounts = m_accounts;
         auto profiles = accounts.value(QStringLiteral("profiles")).toArray();
         profiles.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label},
@@ -260,7 +273,9 @@ void ClaudeAccountsWidget::useCurrentLogin()
         }
         if (save(accounts)) {
             m_list->setCurrentItem(m_list->topLevelItem(m_list->topLevelItemCount() - 1));
-            m_message->setText(QStringLiteral("Added your current Claude Code account."));
+            const QString msg = QStringLiteral("Added your current Claude Code account.");
+            m_message->setText(msg);
+            emit statusMessage(msg, false);
         }
     };
 
@@ -272,7 +287,9 @@ void ClaudeAccountsWidget::useCurrentLogin()
 
     const QString executable = IdeLauncher::findClaudeCliExecutable();
     if (executable.isEmpty()) {
-        m_message->setText(QStringLiteral("Install Claude Code to add an account."));
+        const QString msg = QStringLiteral("Install Claude Code to add an account.");
+        m_message->setText(msg);
+        emit statusMessage(msg, true);
         return;
     }
 
@@ -283,7 +300,9 @@ void ClaudeAccountsWidget::useCurrentLogin()
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_useCurrent->setEnabled(true);
-            m_message->setText(QStringLiteral("Could not check your Claude Code sign-in."));
+            const QString msg = QStringLiteral("Could not check your Claude Code sign-in.");
+            m_message->setText(msg);
+            emit statusMessage(msg, true);
             process->deleteLater();
         }
     });
@@ -292,7 +311,9 @@ void ClaudeAccountsWidget::useCurrentLogin()
         const auto result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
         process->deleteLater();
         if (status != QProcess::NormalExit || code != 0 || !result.value(QStringLiteral("loggedIn")).toBool()) {
-            m_message->setText(QStringLiteral("Could not find a current sign-in. Sign in to add an account."));
+            const QString msg = QStringLiteral("Could not find a current sign-in. Sign in to add an account.");
+            m_message->setText(msg);
+            emit statusMessage(msg, true);
             return;
         }
         const QString email = result.value(QStringLiteral("email")).toString();

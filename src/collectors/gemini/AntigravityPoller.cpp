@@ -3015,6 +3015,7 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
         }
     }
 
+#ifndef Q_OS_MACOS
     auto pidOwnsAnyDiscoveryPort = [&](uint32_t pid, uint16_t httpPort, uint16_t httpsPort) -> bool {
         if (!pidToEndpoints.contains(pid)) {
             return false;
@@ -3027,6 +3028,7 @@ std::vector<DiscoveredSidecar> AntigravityPollerWorker::discoverSidecars()
         }
         return false;
     };
+#endif
 
     for (const QString &dirPath : std::as_const(uniqueDaemonDirs)) {
         const QDir daemonDir(dirPath);

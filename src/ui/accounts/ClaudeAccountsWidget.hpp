@@ -20,6 +20,7 @@ public:
 
 signals:
     void accountsChanged();
+    void statusMessage(const QString &message, bool warning);
 
 private:
     void refreshList();

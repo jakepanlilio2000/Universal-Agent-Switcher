@@ -969,7 +969,17 @@ bool QuotaStore::update_profile(const QString &originalEmail, const ProfileConfi
     }
 
     QSqlDatabase &db = scoped.db;
-    const bool renaming = originalEmail != updated.accountEmail;
+    QString canonicalOriginal = originalEmail;
+    {
+        QSqlQuery findOrig(db);
+        findOrig.prepare(QStringLiteral("SELECT account_email FROM profiles WHERE LOWER(account_email) = LOWER(:orig_email) LIMIT 1;"));
+        findOrig.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
+        if (findOrig.exec() && findOrig.next()) {
+            canonicalOriginal = findOrig.value(0).toString();
+        }
+    }
+
+    const bool renaming = canonicalOriginal != updated.accountEmail;
     if (renaming && !db.transaction()) {
         return false;
     }
@@ -991,7 +1001,7 @@ bool QuotaStore::update_profile(const QString &originalEmail, const ProfileConfi
     profile.bindValue(QStringLiteral(":sort_order"), updated.sortOrder);
     profile.bindValue(QStringLiteral(":account_tier"), updated.accountTier.isEmpty() ? QStringLiteral("auto") : updated.accountTier);
     profile.bindValue(QStringLiteral(":display_email"), nonNull(updated.displayEmail));
-    profile.bindValue(QStringLiteral(":orig_email"), nonNull(originalEmail));
+    profile.bindValue(QStringLiteral(":orig_email"), nonNull(canonicalOriginal));
     const bool updatedProfile = profile.exec() && profile.numRowsAffected() == 1;
     profile.finish();
     if (!renaming) {
@@ -1003,12 +1013,12 @@ bool QuotaStore::update_profile(const QString &originalEmail, const ProfileConfi
     }
 
     for (const auto &sql : {
-            QStringLiteral("UPDATE antigravity_quotas SET account_email = :new_email WHERE account_email = :orig_email;"),
-            QStringLiteral("UPDATE gemini_cli_usage SET account_email = :new_email WHERE account_email = :orig_email;")}) {
+            QStringLiteral("UPDATE antigravity_quotas SET account_email = :new_email WHERE LOWER(account_email) = LOWER(:orig_email);"),
+            QStringLiteral("UPDATE gemini_cli_usage SET account_email = :new_email WHERE LOWER(account_email) = LOWER(:orig_email);")}) {
         QSqlQuery update(db);
         update.prepare(sql);
         update.bindValue(QStringLiteral(":new_email"), updated.accountEmail);
-        update.bindValue(QStringLiteral(":orig_email"), originalEmail);
+        update.bindValue(QStringLiteral(":orig_email"), canonicalOriginal);
         if (!update.exec()) {
             db.rollback();
             return false;
@@ -1027,13 +1037,15 @@ bool QuotaStore::update_profile(const QString &accountEmail,
                                 const QString &geminiCliHome,
                                 int cliDailyCap)
 {
-    ProfileConfig cfg = get_profile(accountEmail).value_or(ProfileConfig{});
-    cfg.accountEmail = accountEmail;
+    const auto existing = get_profile(accountEmail);
+    ProfileConfig cfg = existing.value_or(ProfileConfig{});
+    const QString canonicalEmail = existing ? existing->accountEmail : accountEmail;
+    cfg.accountEmail = canonicalEmail;
     cfg.label = label;
     cfg.agUserDir = agUserDir;
     cfg.geminiCliHome = geminiCliHome;
     cfg.cliDailyCap = cliDailyCap;
-    return update_profile(accountEmail, cfg);
+    return update_profile(canonicalEmail, cfg);
 }
 
 bool QuotaStore::delete_profile(const QString &accountEmail)

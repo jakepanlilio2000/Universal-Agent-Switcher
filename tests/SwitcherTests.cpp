@@ -1,7 +1,9 @@
+#include "collectors/claude/ClaudeUsageClient.hpp"
 #include "collectors/codex/CodexUsageClient.hpp"
 #include "collectors/gemini/AntigravitySwitcher.hpp"
 #include "collectors/gemini/AntigravityPoller.hpp"
 #include "collectors/gemini/AntigravityQuotaClient.hpp"
+#include "collectors/gemini/CliTelemetryServer.hpp"
 #include <cstring>
 #include "collectors/resets/ResetTracker.hpp"
 #include "core/QuotaPreferences.hpp"
@@ -16,6 +18,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <utility>
 
 namespace {
@@ -115,9 +118,12 @@ public:
         open(QIODevice::ReadOnly | QIODevice::Unbuffered);
     }
 
-    void respond(int status, QByteArray body)
+    void respond(int status, QByteArray body, const QByteArray &retryAfter = {})
     {
         data = std::move(body);
+        if (!retryAfter.isEmpty()) {
+            setRawHeader("Retry-After", retryAfter);
+        }
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
         if (status >= 400) {
             setError(QNetworkReply::ContentAccessDenied, "fixture");
@@ -156,6 +162,39 @@ public:
     {
         auto *reply = new FakeReply(request, body ? body->readAll() : QByteArray(), this);
         requests.append(reply);
+        return reply;
+    }
+};
+
+class ScriptedNetwork final : public QNetworkAccessManager {
+public:
+    struct RecordedRequest {
+        QUrl url;
+        QByteArray authHeader;
+        QByteArray betaHeader;
+        QByteArray body;
+    };
+    struct ScriptedResponse {
+        int status{200};
+        QByteArray body;
+        QByteArray retryAfter;
+    };
+
+    QList<RecordedRequest> recorded;
+    QList<ScriptedResponse> queue;
+
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *body) override
+    {
+        const QByteArray payload = body ? body->readAll() : QByteArray();
+        recorded.append({request.url(),
+                         request.rawHeader("Authorization"),
+                         request.rawHeader("anthropic-beta"),
+                         payload});
+        auto *reply = new FakeReply(request, payload, this);
+        const ScriptedResponse next = queue.isEmpty() ? ScriptedResponse{500, "{}"} : queue.takeFirst();
+        QTimer::singleShot(0, reply, [reply, next]() {
+            reply->respond(next.status, next.body, next.retryAfter);
+        });
         return reply;
     }
 };
@@ -948,6 +987,374 @@ private slots:
             product.close();
             QCOMPARE(IdeLauncher::antigravityIdeSharesSignIn(exe), version != "2.5.9");
         }
+    }
+
+    void claudeQuotaAndRefresh()
+    {
+        // 1. Parser: standard 5-hour & 7-day usage + fallback to model-specific 7-day windows.
+        const auto parsed = ClaudeParser::parseUsageJson(
+            R"({"five_hour":{"utilization":37.0,"resets_at":"2030-04-03T18:00:00.123456+00:00"},
+                "seven_day":{"utilization":26.0,"resets_at":"2030-04-10T00:00:00Z"}})");
+        QVERIFY(parsed.valid);
+        QVERIFY(parsed.fiveHour.hasData);
+        QVERIFY(parsed.sevenDay.hasData);
+        QVERIFY(qAbs(parsed.fiveHour.remainingFraction - 0.63) < 1e-6);
+        QVERIFY(qAbs(parsed.sevenDay.remainingFraction - 0.74) < 1e-6);
+        QCOMPARE(parsed.fiveHour.resetTimeIso, QStringLiteral("2030-04-03T18:00:00Z"));
+
+        const auto fallbackWeekly = ClaudeParser::parseUsageJson(
+            R"({"five_hour":{"utilization":0,"resets_at":null},
+                "seven_day":null,
+                "seven_day_sonnet":{"utilization":80,"resets_at":"2030-04-10T00:00:00Z"},
+                "seven_day_opus":{"utilization":40,"resets_at":"2030-04-10T00:00:00Z"}})");
+        QVERIFY(fallbackWeekly.valid);
+        QCOMPARE(fallbackWeekly.fiveHour.remainingFraction, 1.0);
+        QVERIFY(fallbackWeekly.fiveHour.resetTimeIso.isEmpty());
+        QVERIFY(qAbs(fallbackWeekly.sevenDay.remainingFraction - 0.20) < 1e-6);
+        QVERIFY(!ClaudeParser::parseUsageJson(R"({"five_hour":null,"seven_day":null})").valid);
+
+        // 2. Credentials, metadata, tier normalization, and macOS keychain service hashing.
+        QCOMPARE(ClaudeParser::normalizeTier({}, "default_claude_max_20x"), QStringLiteral("max"));
+        QCOMPARE(ClaudeParser::normalizeTier("pro", {}), QStringLiteral("pro"));
+        QCOMPARE(ClaudeParser::macKeychainServiceName("/home/u/.claude", "/home/u/.claude"),
+                 QStringLiteral("Claude Code-credentials"));
+        const QString customService = ClaudeParser::macKeychainServiceName("/home/u/.claude-work", "/home/u/.claude");
+        QVERIFY(customService.startsWith(QStringLiteral("Claude Code-credentials-")));
+        QCOMPARE(customService.size(), QStringLiteral("Claude Code-credentials-").size() + 8);
+
+        // 3. End-to-end auto-import, 5h/7d sync, token rotation, 429 backoff, 401 expiry, and dismissal.
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString claudeHome = temp.filePath("claude-home");
+        const QString lockRoot = temp.filePath("locks");
+        QVERIFY(QDir().mkpath(claudeHome));
+
+        auto writeFile = [](const QString &path, const QByteArray &data) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
+        };
+        const int64_t futureMs = (QDateTime::currentSecsSinceEpoch() + 3600) * 1000LL;
+        QVERIFY(writeFile(
+            QDir(claudeHome).filePath(".credentials.json"),
+            QStringLiteral(R"({"claudeAiOauth":{"accessToken":"sk-ant-oat-initial","refreshToken":"sk-ant-ort-initial","expiresAt":%1,"subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}})")
+                .arg(futureMs).toUtf8()));
+        QVERIFY(writeFile(
+            QDir(claudeHome).filePath(".claude.json"),
+            R"({"oauthAccount":{"emailAddress":"claude.user@example.com","displayName":"Claude User"}})"));
+
+        QuotaStore store(temp.filePath("claude.db"));
+        ScriptedNetwork network;
+        network.queue.append({200, R"({"five_hour":{"utilization":35,"resets_at":"2030-05-01T12:00:00Z"},"seven_day":{"utilization":20,"resets_at":"2030-05-07T00:00:00Z"}})"});
+
+        int64_t lastPoll = 0;
+        QHash<QString, int64_t> retryAfter;
+        bool updated = false;
+        QStringList added;
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QVERIFY(updated);
+        QCOMPARE(added.size(), 1);
+        QCOMPARE(network.recorded.size(), 1);
+        QCOMPARE(network.recorded[0].url.toString(), QStringLiteral("https://api.anthropic.com/api/oauth/usage"));
+        QCOMPARE(network.recorded[0].authHeader, QByteArray("Bearer sk-ant-oat-initial"));
+        QCOMPARE(network.recorded[0].betaHeader, QByteArray("oauth-2025-04-20"));
+
+        const auto snaps = store.load_snapshots();
+        QCOMPARE(snaps.size(), 1u);
+        QVERIFY(snaps[0].isClaude());
+        QCOMPARE(snaps[0].displayEmail, QStringLiteral("claude.user@example.com"));
+        QCOMPARE(snaps[0].effectiveTier(), QStringLiteral("max"));
+        QVERIFY(snaps[0].geminiFiveHour.hasData);
+        QVERIFY(snaps[0].geminiWeekly.hasData);
+        QVERIFY(qAbs(snaps[0].geminiFiveHour.remainingFraction - 0.65) < 1e-6);
+        QVERIFY(qAbs(snaps[0].geminiWeekly.remainingFraction - 0.80) < 1e-6);
+
+        // Expired access token triggers refresh + persists rotated refresh_token to disk.
+        QVERIFY(writeFile(
+            QDir(claudeHome).filePath(".credentials.json"),
+            R"({"claudeAiOauth":{"accessToken":"sk-ant-oat-expired","refreshToken":"sk-ant-ort-old","expiresAt":1000,"subscriptionType":"max"}})"));
+        network.recorded.clear();
+        network.queue.append({200, R"({"access_token":"sk-ant-oat-rotated","refresh_token":"sk-ant-ort-rotated","expires_in":3600})"});
+        network.queue.append({200, R"({"five_hour":{"utilization":50,"resets_at":"2030-05-01T12:00:00Z"},"seven_day":{"utilization":10,"resets_at":"2030-05-07T00:00:00Z"}})"});
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QCOMPARE(network.recorded.size(), 2);
+        QCOMPARE(network.recorded[0].url.toString(), QStringLiteral("https://platform.claude.com/v1/oauth/token"));
+        QVERIFY(network.recorded[0].body.contains("sk-ant-ort-old"));
+        QCOMPARE(network.recorded[1].authHeader, QByteArray("Bearer sk-ant-oat-rotated"));
+        const auto reloadedAuth = ClaudeUsageClient::readAuthForDir(claudeHome, claudeHome);
+        QCOMPARE(reloadedAuth.accessToken, QStringLiteral("sk-ant-oat-rotated"));
+        QCOMPARE(reloadedAuth.refreshToken, QStringLiteral("sk-ant-ort-rotated"));
+        QVERIFY(qAbs(store.load_snapshots()[0].geminiFiveHour.remainingFraction - 0.50) < 1e-6);
+
+        // HTTP 429 backs off and preserves last good quota.
+        network.recorded.clear();
+        network.queue.append({429, R"({"error":"rate_limit_error"})", "240"});
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QCOMPARE(network.recorded.size(), 1);
+        QVERIFY(retryAfter.value(snaps[0].accountEmail.toLower()) > QDateTime::currentSecsSinceEpoch() + 100);
+        QVERIFY(qAbs(store.load_snapshots()[0].geminiFiveHour.remainingFraction - 0.50) < 1e-6);
+        network.recorded.clear();
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QVERIFY(network.recorded.isEmpty());
+
+        // 401 + invalid_grant marks sign_in_required.
+        retryAfter.clear();
+        network.queue.append({401, R"({"error":"unauthorized"})"});
+        network.queue.append({400, R"({"error":"invalid_grant"})"});
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QCOMPARE(store.load_snapshots()[0].syncState, QStringLiteral("sign_in_required"));
+
+        // Removing default account dismisses it so it is not immediately re-imported.
+        QVERIFY(ClaudeUsageClient::removeAccount(store, snaps[0].accountEmail, claudeHome));
+        QVERIFY(store.load_snapshots().empty());
+        QVERIFY(store.is_claude_account_dismissed(claudeHome));
+        network.recorded.clear();
+        ClaudeUsageClient::syncProfilesAndUsage(
+            store, network, true, 60, lastPoll, retryAfter, updated, added, claudeHome, lockRoot);
+        QVERIFY(store.load_snapshots().empty());
+    }
+
+    void antigravityResilienceAndSwitching()
+    {
+        // 1. Nanosecond RFC3339 timestamp parsing.
+        const int64_t nanoEpoch = OAuthCredentialReader::parseIsoExpiryEpoch(
+            QStringLiteral("2030-05-10T12:34:56.123456789Z"));
+        QCOMPARE(nanoEpoch, QDateTime::fromString(QStringLiteral("2030-05-10T12:34:56Z"), Qt::ISODate).toSecsSinceEpoch());
+        QVERIFY(OAuthCredentialReader::parseIsoExpiryEpoch(QStringLiteral("2030-05-10T20:34:56.987654321+08:00")) == nanoEpoch);
+        QCOMPARE(OAuthCredentialReader::parseIsoExpiryEpoch(QStringLiteral("not-a-date")), 0);
+
+        // 2. Windows credential payload decoding (UTF-8 BOM, UTF-16LE, go-keyring-base64:).
+        const QByteArray plain = R"({"auth_method":"oauth","token":{"access_token":"a","refresh_token":"r"}})";
+        QCOMPARE(AntigravityBackend::decodeCredentialPayload(QByteArray("\xEF\xBB\xBF") + plain), plain);
+        const QString plainStr = QString::fromUtf8(plain);
+        QByteArray utf16NoBom(reinterpret_cast<const char *>(plainStr.utf16()), plainStr.size() * 2);
+        QCOMPARE(AntigravityBackend::decodeCredentialPayload(utf16NoBom), plain);
+        QCOMPARE(AntigravityBackend::decodeCredentialPayload(QByteArray("\xFF\xFE") + utf16NoBom), plain);
+        QCOMPARE(AntigravityBackend::decodeCredentialPayload(QByteArray("go-keyring-base64:") + plain.toBase64()), plain);
+
+        // 3. Corrupt all-zero antigravity_state.pbtxt recovery.
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString cliDir = temp.filePath("antigravity-cli");
+        const QString agDir = temp.filePath("antigravity");
+        QVERIFY(QDir().mkpath(agDir));
+        const QString statePath = QDir(agDir).filePath("antigravity_state.pbtxt");
+        {
+            QFile healthy(statePath);
+            QVERIFY(healthy.open(QIODevice::WriteOnly));
+            healthy.write("version: 1\n");
+        }
+        FakeBackend stateBackend(cliDir);
+        QVERIFY(!stateBackend.recoverCorruptState());
+        QVERIFY(QFile::exists(statePath));
+        {
+            QFile zeroed(statePath);
+            QVERIFY(zeroed.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            zeroed.write(QByteArray(4096, '\0'));
+        }
+        QVERIFY(stateBackend.recoverCorruptState());
+        QVERIFY(!QFile::exists(statePath));
+
+        // 4. auth_method: "oauth", pre-switch token renewal, invalid_grant pre-close abort,
+        //    refresh token rotation, shutdown token flush, and active->saved vault sync.
+        QuotaStore store(temp.filePath("switch.db"));
+        auto backend = std::make_unique<FakeBackend>(cliDir);
+        auto *fake = backend.get();
+        AntigravitySwitcher switcher(store, std::move(backend));
+        QSignalSpy saved(&switcher, &AntigravitySwitcher::saved);
+        QSignalSpy switched(&switcher, &AntigravitySwitcher::switched);
+        QSignalSpy failed(&switcher, &AntigravitySwitcher::failed);
+
+        const QByteArray oauthA = R"({"auth_method":"oauth","id_token_email":"alpha@example.com","token":{"access_token":"acc-a","refresh_token":"ref-a","expiry":"2030-01-01T00:00:00.123456789Z"}})";
+        const QByteArray expiredB = R"({"auth_method":"consumer","id_token_email":"beta@example.com","token":{"access_token":"acc-b-old","refresh_token":"ref-b","expiry":"2000-01-01T00:00:00Z"}})";
+
+        fake->entries[{}] = oauthA;
+        switcher.saveCurrent({});
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().first().toString(), QStringLiteral("alpha@example.com"));
+
+        fake->entries[{}] = expiredB;
+        switcher.saveCurrent({});
+        QTRY_COMPARE(saved.size(), 2);
+        QCOMPARE(saved.last().first().toString(), QStringLiteral("beta@example.com"));
+
+        // Pre-switch invalid_grant aborts BEFORE closing Antigravity!
+        fake->entries[{}] = oauthA;
+        fake->onRefreshToken = [](const QString &, const QString &, const QString &) {
+            OAuthRefreshResult res;
+            res.invalidGrant = true;
+            res.errorCode = QStringLiteral("invalid_grant");
+            return res;
+        };
+        switcher.switchAccount("beta@example.com", AntigravitySurface::App);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(fake->preparations, 0);
+        QCOMPARE(store.get_profile("beta@example.com")->syncState, QStringLiteral("sign_in_required"));
+
+        // Pre-switch successful renewal updates vault and writes fresh access token!
+        const int64_t freshExp = QDateTime::currentSecsSinceEpoch() + 3600;
+        fake->onRefreshToken = [freshExp](const QString &ref, const QString &, const QString &) {
+            OAuthRefreshResult res;
+            res.success = true;
+            res.accessToken = QStringLiteral("acc-b-fresh");
+            res.refreshToken = ref;
+            res.expiresAt = freshExp;
+            return res;
+        };
+        // Simulate Antigravity rotating alpha's refresh token before switch AND flushing a newer token during close!
+        const QByteArray rotatedA = R"({"auth_method":"oauth","id_token_email":"alpha@example.com","token":{"access_token":"acc-a-v2","refresh_token":"ref-a-rotated","expiry":"2030-02-01T00:00:00Z"}})";
+        const QByteArray shutdownFlushedA = R"({"auth_method":"oauth","id_token_email":"alpha@example.com","token":{"access_token":"acc-a-shutdown","refresh_token":"ref-a-rotated","expiry":"2030-03-01T00:00:00Z"}})";
+        fake->entries[{}] = rotatedA;
+        fake->onPrepare = [fake, shutdownFlushedA] { fake->entries[{}] = shutdownFlushedA; };
+        switcher.switchAccount("beta@example.com", AntigravitySurface::App);
+        QTRY_COMPARE(switched.size(), 1);
+        QCOMPARE(fake->preparations, 1);
+        QVERIFY(fake->entries.value({}).contains("acc-b-fresh"));
+        const auto alphaProf = store.get_profile("alpha@example.com");
+        QVERIFY(alphaProf.has_value());
+        QCOMPARE(fake->entries.value(alphaProf->providerAccountId), shutdownFlushedA);
+
+        // Empty "{}" active credential does not block switching.
+        fake->entries[{}] = "{}";
+        switcher.switchAccount("alpha@example.com", AntigravitySurface::App);
+        QTRY_COMPARE(switched.size(), 2);
+        QCOMPARE(fake->entries.value({}), shutdownFlushedA);
+
+        // syncActiveCredentialToSaved mirrors live token updates into saved vault without writing {}.
+        const QByteArray liveNewerA = R"({"auth_method":"oauth","id_token_email":"alpha@example.com","token":{"access_token":"acc-a-live-synced","refresh_token":"ref-a-rotated-2","expiry":"2031-01-01T00:00:00Z"}})";
+        fake->entries[{}] = liveNewerA;
+        QVERIFY(AntigravitySwitcher::syncActiveCredentialToSaved(store, *fake, QStringLiteral("alpha@example.com")));
+        const auto updatedAlpha = store.get_profile("alpha@example.com");
+        QVERIFY(updatedAlpha.has_value());
+        QCOMPARE(fake->entries.value(updatedAlpha->providerAccountId), liveNewerA);
+        QCOMPARE(fake->entries.value({}), liveNewerA);
+    }
+
+    void antigravityEndpointAndClientFallback()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("fallback.db"));
+        QuotaPreferences prefs;
+        prefs.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", prefs.serialized()));
+
+        // Also add a Claude profile to verify AntigravityQuotaClient skips non-Gemini profiles.
+        QVERIFY(store.upsert_claude_profile("claude:c1", "Claude", "c@example.com", "c1", temp.filePath("cdir"), "pro"));
+
+        auto source = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *saved = source.get();
+        AntigravitySwitcher switcher(store, std::move(source));
+        QSignalSpy savedSpy(&switcher, &AntigravitySwitcher::saved);
+        saved->entries[{}] = signIn("a");
+        switcher.saveCurrent({});
+        QTRY_COMPARE(savedSpy.size(), 1);
+        const auto key = store.get_profile("a@example.com")->providerAccountId;
+
+        auto backend = std::make_unique<FakeBackend>(temp.filePath("cli"));
+        auto *vault = backend.get();
+        vault->entries = saved->entries;
+        FakeGoogle network;
+        AntigravityQuotaClient client(store, network, [](const QString &) { return false; }, std::move(backend));
+
+        // 403 on retrieveUserQuotaSummary -> 403 on retrieveUserQuota -> 200 on daily-cloudcode-pa fetchAvailableModels.
+        client.refresh(store.load_snapshots());
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(network.requests[0]->url().path().endsWith(":retrieveUserQuotaSummary"));
+        network.requests.takeFirst()->respond(403, R"({"error":{"code":403}})");
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(network.requests[0]->url().path().endsWith(":retrieveUserQuota"));
+        network.requests.takeFirst()->respond(403, R"({"error":{"code":403}})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *daily = network.requests.takeFirst();
+        QCOMPARE(daily->url().toString(), QStringLiteral("https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"));
+        QCOMPARE(daily->request().header(QNetworkRequest::UserAgentHeader).toString(), QStringLiteral("antigravity"));
+        const QString twoHoursIso = QDateTime::currentDateTimeUtc().addSecs(7200).toString(Qt::ISODate);
+        daily->respond(200, QStringLiteral(R"({"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":0.66,"resetTime":"%1"}}}})").arg(twoHoursIso).toUtf8());
+        QCOMPARE(store.get_profile("a@example.com")->syncState, QStringLiteral("background"));
+        for (const auto &snap : store.load_snapshots()) {
+            if (snap.accountEmail == "a@example.com") {
+                QVERIFY(qAbs(snap.geminiFiveHour.remainingFraction - 0.66) < 1e-6);
+            }
+        }
+
+        // Multi-client OAuth fallback on invalid_client via ANTIGRAVITY_OAUTH_CLIENTS.
+        const auto oldClients = qgetenv("ANTIGRAVITY_OAUTH_CLIENTS");
+        const auto restoreClients = qScopeGuard([oldClients] {
+            if (oldClients.isNull()) qunsetenv("ANTIGRAVITY_OAUTH_CLIENTS");
+            else qputenv("ANTIGRAVITY_OAUTH_CLIENTS", oldClients);
+        });
+        qputenv("ANTIGRAVITY_OAUTH_CLIENTS", "first|cid-1|sec-1;second|cid-2|sec-2");
+        auto expired = signIn("a", false);
+        expired.replace("2030-", "2000-");
+        vault->entries[key] = expired;
+        client.stop();
+        client.refresh(store.load_snapshots());
+        QCOMPARE(network.requests.size(), 1);
+        auto *firstClientReq = network.requests.takeFirst();
+        QVERIFY(firstClientReq->form.contains("client_id=cid-1"));
+        firstClientReq->respond(400, R"({"error":"invalid_client"})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *secondClientReq = network.requests.takeFirst();
+        QVERIFY(secondClientReq->form.contains("client_id=cid-2"));
+        secondClientReq->respond(200, R"({"access_token":"tok-from-second","expires_in":3600})");
+        QCOMPARE(network.requests.size(), 1);
+        auto *quotaAfterFallback = network.requests.takeFirst();
+        QCOMPARE(quotaAfterFallback->request().rawHeader("Authorization"), QByteArray("Bearer tok-from-second"));
+        quotaAfterFallback->respond(200, R"({"quotas":[{"modelGroup":"Gemini","remainingPercent":88}]})");
+        QCOMPARE(store.get_profile("a@example.com")->syncState, QStringLiteral("background"));
+    }
+
+    void storeCaseSensitivityAndProviderSelection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QuotaStore store(temp.filePath("case.db"));
+
+        ProfileConfig gem;
+        gem.accountEmail = "MixedCase@Example.COM";
+        gem.label = "Gemini Mixed";
+        gem.provider = "gemini";
+        gem.geminiCliHome = temp.filePath("cli-home");
+        gem.sortOrder = 5;
+        gem.accountTier = "pro";
+        QVERIFY(store.add_profile(gem));
+
+        // Case-insensitive reads, quota writes, sync updates, and 5-arg update preserving metadata.
+        QVERIFY(store.get_profile("mixedcase@example.com").has_value());
+        const int64_t now = QDateTime::currentSecsSinceEpoch();
+        QVERIFY(store.replace_antigravity_quotas("MIXEDCASE@EXAMPLE.COM", {
+            {"MIXEDCASE@EXAMPLE.COM", "Gemini", "5h", "gemini", 0.42, {}, now}
+        }));
+        QVERIFY(store.set_profile_sync_status("mixedcase@example.com", "background", now, {}));
+        QVERIFY(store.update_profile("mixedcase@example.com", "Updated Label", gem.agUserDir, gem.geminiCliHome, 1800));
+        const auto updated = store.get_profile("mixedcase@example.com");
+        QVERIFY(updated.has_value());
+        QCOMPARE(updated->label, QStringLiteral("Updated Label"));
+        QCOMPARE(updated->sortOrder, 5);
+        QCOMPARE(updated->accountTier, QStringLiteral("pro"));
+
+        // Add Claude accounts (one Max ready, one sign_in_required with higher cached quota).
+        QVERIFY(store.upsert_claude_profile("claude:c-pro", "Claude Pro", "p@example.com", "c-pro", temp.filePath("cp"), "pro"));
+        QVERIFY(store.upsert_claude_profile("claude:c-max", "Claude Max", "m@example.com", "c-max", temp.filePath("cm"), "max"));
+        QVERIFY(store.upsert_claude_profile("claude:c-dead", "Claude Dead", "d@example.com", "c-dead", temp.filePath("cd"), "max"));
+        QVERIFY(store.replace_antigravity_quotas("claude:c-pro", {{"claude:c-pro", "Claude Code", "5h", "claude_code", 0.70, {}, now}}));
+        QVERIFY(store.replace_antigravity_quotas("claude:c-max", {{"claude:c-max", "Claude Code", "5h", "claude_code", 0.70, {}, now}}));
+        QVERIFY(store.replace_antigravity_quotas("claude:c-dead", {{"claude:c-dead", "Claude Code", "5h", "claude_code", 0.99, {}, now}}));
+        QVERIFY(store.set_profile_sync_status("claude:c-dead", "sign_in_required", now, "Expired"));
+
+        const auto snapshots = store.load_snapshots();
+        const auto bestClaude = IdeLauncher::selectBestIdeProfile(snapshots, {}, QStringLiteral("claude"));
+        QVERIFY(bestClaude.has_value());
+        QCOMPARE(bestClaude->accountEmail, QStringLiteral("claude:c-max"));
+
+        const auto bestGeminiCli = ProfileSelector::selectOptimalProfile(snapshots);
+        QVERIFY(bestGeminiCli.has_value());
+        QCOMPARE(bestGeminiCli->accountEmail, QStringLiteral("MixedCase@Example.COM"));
     }
 };
 
