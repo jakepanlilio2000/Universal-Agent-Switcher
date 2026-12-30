@@ -223,6 +223,18 @@ QString AntigravityQuotaClient::persistRenewedSavedToken(const Account &account,
         return account.savedKey;
     }
     // Only update our own saved vault entry (never touch Antigravity's active credential).
+    // Verify the saved copy still matches the access token we started refreshing from so a
+    // concurrent fresh Save or live sync is never overwritten by an older in-flight refresh.
+    ProfileSnapshot probeProfile;
+    probeProfile.accountEmail = account.email;
+    probeProfile.provider = QStringLiteral("gemini");
+    probeProfile.providerAccountId = account.savedKey;
+    const auto currentCreds = m_backend->savedCredentials(probeProfile);
+    if (!currentCreds ||
+        (!account.sourceTag.isEmpty() &&
+         QCryptographicHash::hash(currentCreds->accessToken.toUtf8(), QCryptographicHash::Sha256) != account.sourceTag)) {
+        return account.savedKey;
+    }
     QByteArray currentSaved;
     if (!m_backend->read(account.savedKey, currentSaved) || currentSaved.isEmpty()) {
         return account.savedKey;

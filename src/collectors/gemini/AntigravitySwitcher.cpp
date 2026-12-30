@@ -353,15 +353,14 @@ bool AntigravitySwitcher::syncActiveCredentialToSaved(QuotaStore &store,
     auto match = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
         return p.hasAntigravitySignIn() && active.key(p.accountEmail) == p.providerAccountId;
     });
+    // Only follow a rotated refresh token when the credential itself cryptographically
+    // asserts the account email (id_token / id_token_email). Never trust an external
+    // process hint to overwrite a different refresh token, which could clobber a saved
+    // account after a manual sign-in to an unsaved account.
+    Q_UNUSED(liveEmailHint);
     if (match == profiles.end() && !active.email.isEmpty()) {
         match = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
             return p.hasAntigravitySignIn() && p.accountEmail.compare(active.email, Qt::CaseInsensitive) == 0;
-        });
-    }
-    if (match == profiles.end() && active.email.isEmpty() && !liveEmailHint.trimmed().isEmpty()) {
-        const QString hint = liveEmailHint.trimmed();
-        match = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
-            return p.hasAntigravitySignIn() && p.accountEmail.compare(hint, Qt::CaseInsensitive) == 0;
         });
     }
     if (match == profiles.end()) {
@@ -679,17 +678,10 @@ AntigravitySwitcher::Result AntigravitySwitcher::activate(const QStringList &ema
         auto outgoing = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
             return p.hasAntigravitySignIn() && active.key(p.accountEmail) == p.providerAccountId;
         });
+        Q_UNUSED(liveEmailHint);
         if (outgoing == profiles.end() && active.valid() && !active.email.isEmpty()) {
             outgoing = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
                 return p.hasAntigravitySignIn() && p.accountEmail.compare(active.email, Qt::CaseInsensitive) == 0;
-            });
-        }
-        const QString effectiveLiveHint = !expectedEmail.trimmed().isEmpty()
-            ? expectedEmail.trimmed()
-            : liveEmailHint.trimmed();
-        if (outgoing == profiles.end() && active.valid() && active.email.isEmpty() && !effectiveLiveHint.isEmpty()) {
-            outgoing = std::find_if(profiles.begin(), profiles.end(), [&](const ProfileSnapshot &p) {
-                return p.hasAntigravitySignIn() && p.accountEmail.compare(effectiveLiveHint, Qt::CaseInsensitive) == 0;
             });
         }
         if (!active.valid() || outgoing == profiles.end() ||

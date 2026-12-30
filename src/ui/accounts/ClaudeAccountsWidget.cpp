@@ -226,11 +226,11 @@ void ClaudeAccountsWidget::addAccount()
     profiles.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("label"), label},
                                 {QStringLiteral("dir"), dir}});
     accounts.insert(QStringLiteral("profiles"), profiles);
+    if (m_store) {
+        m_store->undismiss_claude_account(dir);
+        m_store->upsert_claude_profile(ClaudeParser::buildProfileKey(id), label, QString(), id, dir, QString());
+    }
     if (save(accounts)) {
-        if (m_store) {
-            m_store->undismiss_claude_account(dir);
-            m_store->upsert_claude_profile(ClaudeParser::buildProfileKey(id), label, QString(), id, dir, QString());
-        }
         m_list->setCurrentItem(m_list->topLevelItem(m_list->topLevelItemCount() - 1));
         launchSelected(true);
     }
@@ -345,17 +345,23 @@ void ClaudeAccountsWidget::launchSelected(bool signIn)
         const QString executable = IdeLauncher::findClaudeCliExecutable();
         const QStringList args = signIn ? QStringList{QStringLiteral("auth"), QStringLiteral("login")} : QStringList{};
         if (dir.isEmpty() || !IdeLauncher::launchAgentTerminal(executable, args, configVariable, dir)) {
-            m_message->setText(QStringLiteral("Could not open Claude Code. Check that Claude Code and a terminal are installed."));
+            const QString msg = QStringLiteral("Could not open Claude Code. Check that Claude Code and a terminal are installed.");
+            m_message->setText(msg);
+            emit statusMessage(msg, true);
             return;
         }
         if (signIn) {
-            m_message->setText(QStringLiteral("Finish signing in through Claude Code, then choose Open Claude Code."));
+            const QString msg = QStringLiteral("Finish signing in through Claude Code, then choose Open Claude Code.");
+            m_message->setText(msg);
+            emit statusMessage(msg, false);
         } else {
             auto accounts = m_accounts;
             accounts.insert(QStringLiteral("selected"), id);
             if (save(accounts)) {
-                m_message->setText(QStringLiteral("Opened a new Claude Code session for %1.")
-                    .arg(profile.value(QStringLiteral("label")).toString()));
+                const QString msg = QStringLiteral("Opened a new Claude Code session for %1.")
+                    .arg(profile.value(QStringLiteral("label")).toString());
+                m_message->setText(msg);
+                emit statusMessage(msg, false);
             }
         }
         return;

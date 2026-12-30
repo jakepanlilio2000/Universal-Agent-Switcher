@@ -1355,6 +1355,106 @@ private slots:
         const auto bestGeminiCli = ProfileSelector::selectOptimalProfile(snapshots);
         QVERIFY(bestGeminiCli.has_value());
         QCOMPARE(bestGeminiCli->accountEmail, QStringLiteral("MixedCase@Example.COM"));
+
+        // Verify formatStatusTable rounds percentages (0.63 -> 63%, not truncated 62%) and handles empty labels.
+        ProfileSnapshot roundSnap;
+        roundSnap.provider = QStringLiteral("claude");
+        roundSnap.accountEmail = QStringLiteral("claude:round");
+        roundSnap.displayEmail = QStringLiteral("round@example.com");
+        roundSnap.geminiFiveHour = {true, 0.63, {}, now};
+        roundSnap.geminiWeekly = {true, 0.74, {}, now};
+        const QString table = ProfileSelector::formatStatusTable({roundSnap}, now + 3600);
+        QVERIFY(table.contains(QStringLiteral("63% / 74%")));
+        QVERIFY(table.contains(QStringLiteral("round@example.com")));
+    }
+
+    void securityAndAuditRegressions()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString cliDir = temp.filePath("antigravity-cli");
+
+        // 1. An unsaved unified credential (no id_token) must NEVER overwrite a saved account's vault entry
+        //    even if an external liveEmailHint matches the saved account.
+        QuotaStore store(temp.filePath("sec.db"));
+        auto backend = std::make_unique<FakeBackend>(cliDir);
+        auto *fake = backend.get();
+        AntigravitySwitcher switcher(store, std::move(backend));
+        QSignalSpy saved(&switcher, &AntigravitySwitcher::saved);
+        QSignalSpy failed(&switcher, &AntigravitySwitcher::failed);
+        const QByteArray savedUnifiedA = signIn("a", false);
+        const QByteArray savedUnifiedB = signIn("b", false);
+        const QByteArray unsavedUnifiedC = signIn("c", false);
+
+        fake->entries[{}] = savedUnifiedA;
+        switcher.saveCurrent("a@example.com");
+        QTRY_COMPARE(saved.size(), 1);
+        fake->entries[{}] = savedUnifiedB;
+        switcher.saveCurrent("b@example.com");
+        QTRY_COMPARE(saved.size(), 2);
+
+        const QString keyA = store.get_profile("a@example.com")->providerAccountId;
+        fake->entries[{}] = unsavedUnifiedC;
+        QVERIFY(!AntigravitySwitcher::syncActiveCredentialToSaved(store, *fake, QStringLiteral("a@example.com")));
+        QCOMPARE(fake->entries.value(keyA), savedUnifiedA);
+        switcher.switchAccount("b@example.com", AntigravitySurface::App, QStringLiteral("a@example.com"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(fake->preparations, 0);
+        QCOMPARE(fake->entries.value(keyA), savedUnifiedA);
+        QCOMPARE(fake->entries.value({}), unsavedUnifiedC);
+
+        // 2. Concurrent fresh Save during an in-flight OAuth refresh must not be overwritten by the older refresh.
+        QuotaPreferences prefs;
+        prefs.refreshSavedAntigravity = true;
+        QVERIFY(store.set_setting("quota_preferences", prefs.serialized()));
+        auto expiredA = signIn("a", false);
+        expiredA.replace("2030-", "2000-");
+        expiredA.replace("\"auth_method\"", "\"client_id\":\"cid-test\",\"auth_method\"");
+        auto qBackend = std::make_unique<FakeBackend>(cliDir);
+        auto *qVault = qBackend.get();
+        qVault->entries[keyA] = expiredA;
+        FakeGoogle network;
+        AntigravityQuotaClient qClient(store, network, [](const QString &) { return false; }, std::move(qBackend));
+        qClient.refresh(store.load_snapshots());
+        QCOMPARE(network.requests.size(), 1);
+        auto *inflightRefresh = network.requests.takeFirst();
+        // While refresh is in flight, a newer token is saved to vault under the same key.
+        auto concurrentFreshA = expiredA;
+        concurrentFreshA.replace("dummy-access-a", "concurrent-newer-access");
+        concurrentFreshA.replace("2000-", "2030-");
+        qVault->entries[keyA] = concurrentFreshA;
+        inflightRefresh->respond(200, R"({"access_token":"stale-refresh-result","expires_in":3600})");
+        QCOMPARE(qVault->entries.value(keyA), concurrentFreshA);
+
+        // 3. Claude credentials with UTF-8 BOM + immediate poll for newly added unpolled account + active state sync.
+        const QString claudeDir = temp.filePath("claude-bom");
+        QVERIFY(QDir().mkpath(claudeDir));
+        {
+            QFile f(QDir(claudeDir).filePath(".credentials.json"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            const int64_t futureMs = (QDateTime::currentSecsSinceEpoch() + 3600) * 1000LL;
+            f.write(QByteArray("\xEF\xBB\xBF") +
+                    QStringLiteral(R"({"claudeAiOauth":{"accessToken":"tok-bom","refreshToken":"ref-bom","expiresAt":%1,"subscriptionType":"pro"}})")
+                        .arg(futureMs).toUtf8());
+        }
+        const auto bomAuth = ClaudeUsageClient::readAuthForDir(claudeDir, claudeDir);
+        QVERIFY(bomAuth.valid);
+        QCOMPARE(bomAuth.accessToken, QStringLiteral("tok-bom"));
+
+        // Newly added unpolled Claude account polls immediately even when lastPoll was recent!
+        QuotaStore claudeStore(temp.filePath("claude-unpolled.db"));
+        ScriptedNetwork claudeNet;
+        claudeNet.queue.append({200, R"({"five_hour":{"utilization":15,"resets_at":"2030-05-01T12:00:00Z"},"seven_day":{"utilization":10,"resets_at":"2030-05-07T00:00:00Z"}})"});
+        int64_t recentPoll = QDateTime::currentSecsSinceEpoch();
+        QHash<QString, int64_t> retryAfter;
+        bool claudeUpdated = false;
+        QStringList claudeAdded;
+        ClaudeUsageClient::syncProfilesAndUsage(
+            claudeStore, claudeNet, /*forceNetworkPoll=*/false, 60, recentPoll, retryAfter,
+            claudeUpdated, claudeAdded, claudeDir, temp.filePath("claude-locks"));
+        QVERIFY(claudeUpdated);
+        QCOMPARE(claudeNet.recorded.size(), 1);
+        QVERIFY(qAbs(claudeStore.load_snapshots().front().geminiFiveHour.remainingFraction - 0.85) < 1e-6);
     }
 };
 
